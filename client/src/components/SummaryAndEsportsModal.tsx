@@ -46,7 +46,7 @@ export const SummaryAndEsportsModal: React.FC<SummaryAndEsportsModalProps> = ({
           <GameIcon
             name={snapshot.phase === 'gameover' ? 'emote_heartbroken' : 'trophy'}
             size={44}
-            className={snapshot.phase === 'gameover' ? 'icon-tint-red' : 'icon-tint-amber'}
+            className={snapshot.phase === 'gameover' ? undefined : 'icon-tint-gold'}
           />
           <div className="brand-title" style={{ marginTop: 4 }}>
             {snapshot.phase === 'victory'
@@ -65,7 +65,7 @@ export const SummaryAndEsportsModal: React.FC<SummaryAndEsportsModalProps> = ({
                 key={idx}
                 name="emote_star"
                 size={22}
-                className={idx <= stars ? 'icon-tint-amber' : 'icon-tint-dark'}
+                className={idx <= stars ? undefined : 'icon-emote-dim'}
               />
             ))}
           </div>
@@ -95,17 +95,17 @@ export const SummaryAndEsportsModal: React.FC<SummaryAndEsportsModalProps> = ({
         {p1 && p2 && (
           <div style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
-              <span>Đầu bếp 1: {p1.dishesServed} món ({p1Pct}%)</span>
-              <span>Đầu bếp 2: {p2.dishesServed} món ({100 - p1Pct}%)</span>
+              <span style={{ color: 'var(--ui-p1)' }}>Đầu bếp 1: {p1.dishesServed} món ({p1Pct}%)</span>
+              <span style={{ color: 'var(--ui-p2)' }}>Đầu bếp 2: {p2.dishesServed} món ({100 - p1Pct}%)</span>
             </div>
             <div className="contrib-bar">
-              <div style={{ width: `${p1Pct}%`, background: '#e2872b' }} />
-              <div style={{ width: `${100 - p1Pct}%`, background: '#3fa156' }} />
+              <div style={{ width: `${p1Pct}%`, background: 'var(--ui-p1)' }} />
+              <div style={{ width: `${100 - p1Pct}%`, background: 'var(--ui-p2)' }} />
             </div>
           </div>
         )}
 
-        <div style={{ textAlign: 'center', fontSize: 12, color: '#634832', marginBottom: 14 }}>
+        <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--ui-text-muted)', marginBottom: 14 }}>
           Kỷ lục máy: Ngày {record.bestDay} | Tip {record.bestTip} xu | Combo x{record.bestCombo}
         </div>
 
@@ -123,11 +123,11 @@ export const SummaryAndEsportsModal: React.FC<SummaryAndEsportsModalProps> = ({
             </button>
           )}
           <button className="btn-secondary" onClick={onRematch}>
-            <GameIcon name="return" size={16} className="icon-tint-dark" />
+            <GameIcon name="return" size={16} className="icon-tint-sky" />
             Tái Đấu
           </button>
           <button className="btn-secondary" onClick={onBackLobby}>
-            <GameIcon name="home" size={16} className="icon-tint-dark" />
+            <GameIcon name="home" size={16} className="icon-tint-sky" />
             Về Sảnh
           </button>
         </div>

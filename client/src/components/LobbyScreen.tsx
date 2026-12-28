@@ -6,9 +6,10 @@ import { useGameStore } from '../store/gameStore';
 interface LobbyScreenProps {
   onStartLocal: (mode: GameMode, diff: Difficulty) => void;
   onStartOnline: (roomId: string, mode: GameMode, diff: Difficulty) => void;
+  onOpenIntro: () => void;
 }
 
-export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartOnline }) => {
+export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartOnline, onOpenIntro }) => {
   const selectedMode = useGameStore((s) => s.selectedMode);
   const selectedDifficulty = useGameStore((s) => s.selectedDifficulty);
   const setSelection = useGameStore((s) => s.setSelection);
@@ -26,7 +27,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
             className={`mode-card ${selectedMode === 'coop' ? 'active' : ''}`}
             onClick={() => setSelection('coop', selectedDifficulty)}
           >
-            <GameIcon name="multiplayer" size={28} className="icon-tint-dark" />
+            <GameIcon name="multiplayer" size={28} className="icon-tint-sky" />
             <div className="mode-card-title">Co-op 2 Người</div>
             <div className="mode-card-desc">Chung gian bếp 12x8</div>
           </button>
@@ -35,7 +36,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
             className={`mode-card ${selectedMode === 'versus' ? 'active' : ''}`}
             onClick={() => setSelection('versus', selectedDifficulty)}
           >
-            <GameIcon name="massivemultiplayer" size={28} className="icon-tint-red" />
+            <GameIcon name="massivemultiplayer" size={28} className="icon-tint-violet" />
             <div className="mode-card-title">1v1 Đối Kháng</div>
             <div className="mode-card-desc">2 bếp song song + Sabotage</div>
           </button>
@@ -44,7 +45,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
             className={`mode-card ${selectedMode === 'solo' ? 'active' : ''}`}
             onClick={() => setSelection('solo', selectedDifficulty)}
           >
-            <GameIcon name="singleplayer" size={28} className="icon-tint-green" />
+            <GameIcon name="singleplayer" size={28} className="icon-tint-mint" />
             <div className="mode-card-title">Solo 1 Người</div>
             <div className="mode-card-desc">Đổi 2 đầu bếp bằng Tab</div>
           </button>
@@ -52,26 +53,18 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
 
         <div className="row-controls">
           <button
-            className={`btn-secondary ${selectedDifficulty === 'normal' ? 'active' : ''}`}
-            style={{
-              borderColor: selectedDifficulty === 'normal' ? '#3fa156' : undefined,
-              background: selectedDifficulty === 'normal' ? '#edf9ef' : undefined,
-            }}
+            className={`btn-secondary ${selectedDifficulty === 'normal' ? 'diff-normal-active' : ''}`}
             onClick={() => setSelection(selectedMode, 'normal')}
           >
-            <GameIcon name="shield" size={16} className="icon-tint-green" />
-            Thường (3 Tim)
+            <GameIcon name="shield" size={16} className="icon-tint-mint" />
+            Thường (5 Tim)
           </button>
           <button
-            className={`btn-secondary`}
-            style={{
-              borderColor: selectedDifficulty === 'challenge' ? '#d94a3d' : undefined,
-              background: selectedDifficulty === 'challenge' ? '#fff0ed' : undefined,
-            }}
+            className={`btn-secondary ${selectedDifficulty === 'challenge' ? 'diff-challenge-active' : ''}`}
             onClick={() => setSelection(selectedMode, 'challenge')}
           >
-            <GameIcon name="skull" size={16} className="icon-tint-red" />
-            Thử Thách (1 Tim, +25% Tip)
+            <GameIcon name="skull" size={16} className="icon-tint-rose" />
+            Thử Thách (2 Tim, +25% Tip)
           </button>
         </div>
 
@@ -82,6 +75,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
           >
             <GameIcon name="fastforward" size={18} />
             Chơi Ngay (Local)
+          </button>
+          <button className="btn-secondary" onClick={onOpenIntro}>
+            <GameIcon name="information" size={16} className="icon-tint-sky" />
+            Hướng dẫn chơi
           </button>
         </div>
 
@@ -97,14 +94,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({ onStartLocal, onStartO
             className="btn-secondary"
             onClick={() => onStartOnline(roomInput, selectedMode, selectedDifficulty)}
           >
-            <GameIcon name="home" size={16} className="icon-tint-dark" />
+            <GameIcon name="home" size={16} className="icon-tint-sky" />
             Vào Phòng Online
           </button>
         </div>
 
         {record.bestDay > 0 && (
-          <div style={{ textAlign: 'center', fontSize: 12, color: '#634832', marginTop: 8 }}>
-            <GameIcon name="trophy" size={14} className="icon-tint-amber" /> Kỷ lục: Ngày {record.bestDay} | Tip {record.bestTip} xu | Combo x{record.bestCombo}
+          <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--ui-text-muted)', marginTop: 8 }}>
+            <GameIcon name="trophy" size={14} className="icon-tint-gold" /> Kỷ lục: Ngày {record.bestDay} | Tip {record.bestTip} xu | Combo x{record.bestCombo}
           </div>
         )}
       </div>

@@ -15,6 +15,7 @@ export class GameClient {
   private ws: WebSocket | null = null;
   private localSim: KitchenSim | null = null;
   private localInterval: ReturnType<typeof setInterval> | null = null;
+  private localPaused = false;
   private onEvents: (events: SimEvent[]) => void;
 
   constructor(onEvents: (events: SimEvent[]) => void) {
@@ -25,8 +26,13 @@ export class GameClient {
     return this.localSim !== null;
   }
 
+  public setLocalPaused(paused: boolean): void {
+    this.localPaused = paused;
+  }
+
   public startLocal(mode: GameMode, difficulty: Difficulty): void {
     this.disconnect();
+    this.localPaused = false;
     const sim = new KitchenSim(mode, difficulty);
     this.localSim = sim;
     useGameStore.getState().setConnection('local', '');
@@ -44,6 +50,7 @@ export class GameClient {
           this.stopLocalTimer();
           return;
         }
+        if (this.localPaused) return;
         const evs = this.localSim.step(dt);
         if (evs.length > 0) this.onEvents(evs);
         useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
@@ -271,6 +278,7 @@ export class GameClient {
 
   public disconnect(): void {
     this.stopLocalTimer();
+    this.localPaused = false;
     this.localSim = null;
     if (this.ws) {
       try {

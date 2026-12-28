@@ -52,13 +52,26 @@ if (fs.existsSync(CLIENT_DIST)) {
         } else if (norm.includes('/assets/')) {
           res.setHeader('Cache-Control', 'public, max-age=86400');
         }
+        if (/\.glb$/i.test(norm)) {
+          res.setHeader('Content-Type', 'model/gltf-binary');
+        } else if (/\.webp$/i.test(norm)) {
+          res.setHeader('Content-Type', 'image/webp');
+        } else if (/\.png$/i.test(norm)) {
+          res.setHeader('Content-Type', 'image/png');
+        } else if (/\.ogg$/i.test(norm)) {
+          res.setHeader('Content-Type', 'audio/ogg');
+        }
       },
     })
   );
 
   // SPA fallback for /r/:roomId and root routes
   app.get('*', (req, res) => {
-    if (req.path.startsWith('/ws') || req.path === '/healthz') {
+    if (
+      req.path.startsWith('/ws') ||
+      req.path === '/healthz' ||
+      req.path.startsWith('/assets/')
+    ) {
       res.status(404).end();
       return;
     }

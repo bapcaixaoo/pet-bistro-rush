@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { DISHES, INGREDIENTS, getItemLabel } from '@pet-bistro/shared';
 import { AudioManager } from './audio/AudioManager';
 import { InputController } from './input/InputController';
 import { GameClient } from './net/GameClient';
@@ -11,6 +12,7 @@ import { NightShopPanel } from './components/NightShopPanel';
 import { RoguelikeCardModal } from './components/RoguelikeCardModal';
 import { RecipeBookModal } from './components/RecipeBookModal';
 import { SummaryAndEsportsModal } from './components/SummaryAndEsportsModal';
+import { IntroGuideModal } from './components/IntroGuideModal';
 import { GameIcon } from './components/GameIcon';
 
 export const App: React.FC = () => {
@@ -24,7 +26,60 @@ export const App: React.FC = () => {
   const connectionStatus = useGameStore((s) => s.connectionStatus);
   const connectionMessage = useGameStore((s) => s.connectionMessage);
   const pauseMenuOpen = useGameStore((s) => s.pauseMenuOpen);
+  const recipeBookOpen = useGameStore((s) => s.recipeBookOpen);
+  const introOpen = useGameStore((s) => s.introOpen);
   const mySide = useGameStore((s) => s.mySide);
+  const chefIndex = useGameStore((s) => s.chefIndex);
+
+  const handleCloseIntro = () => {
+    const st = useGameStore.getState();
+    st.markIntroSeen();
+    st.setIntroOpen(false);
+    if (clientRef.current?.isLocal() && st.snapshot?.phase === 'lobby') {
+      clientRef.current.startDay();
+    }
+  };
+
+  useEffect(() => {
+    clientRef.current?.setLocalPaused(introOpen || pauseMenuOpen || recipeBookOpen);
+  }, [introOpen, pauseMenuOpen, recipeBookOpen]);
+
+  const heldHint = useMemo(() => {
+    if (!snapshot || snapshot.phase !== 'day') return null;
+    const idx = snapshot.mode === 'solo' ? snapshot.activeSoloChefIndex : chefIndex;
+    const chef = snapshot.chefs[idx];
+    if (!chef?.held) return null;
+    const item = chef.held;
+    const name = item.label || getItemLabel(item.itemId);
+    if (item.itemId === 'water_mug') {
+      return {
+        name,
+        tip: item.hasWater ? 'Tạt vào bếp cháy bằng E' : 'Nạp lại nước tại Bình nước / Bồn rửa',
+        icon: 'emote_drop',
+      };
+    }
+    if (item.itemId === 'plate_dirty') {
+      return { name, tip: 'Mang tới Bồn rửa rồi giữ E để rửa sạch', icon: 'warning' };
+    }
+    if (item.state === 'burnt' || item.state === 'melted') {
+      return { name, tip: 'Bỏ vào Thùng rác (vẫn giữ nguyên dĩa sạch)', icon: 'trashcan' };
+    }
+    if (DISHES[item.itemId]) {
+      return { name, tip: 'Mang giao tới bàn khách có bóng món giống vậy', icon: 'emote_star' };
+    }
+    if (item.itemId === 'plate_clean' || item.itemId === 'bowl_clean') {
+      return { name, tip: 'Ghép nguyên liệu đã sơ chế (bấm thẳng vào thùng bánh mì cũng được!)', icon: 'card_add' };
+    }
+    const ing = INGREDIENTS[item.itemId];
+    if (ing?.chopTo) {
+      return { name, tip: 'Đặt lên Thớt rồi giữ E để thái nhanh', icon: 'wrench' };
+    }
+    if (ing?.cookTo) {
+      const appName = ing.cookAppliance === 'pot' ? 'Nồi' : ing.cookAppliance === 'steamer' ? 'Xửng hấp' : 'Chảo';
+      return { name, tip: `Đặt lên Bếp (${appName}) để nấu chín`, icon: 'fire' };
+    }
+    return { name, tip: 'Đặt lên Dĩa sạch hoặc ghép trực tiếp trên Quầy', icon: 'checkmark' };
+  }, [snapshot, chefIndex]);
 
   useEffect(() => {
     const audio = new AudioManager();
@@ -40,6 +95,7 @@ export const App: React.FC = () => {
     if (canvasRef.current) {
       const scene = new BistroScene(canvasRef.current, {
         onBubblesUpdate: (bubbles) => useGameStore.getState().setBubbles(bubbles),
+        onStationOverlaysUpdate: (overlays) => useGameStore.getState().setStationOverlays(overlays),
         onTileClick: (tx, ty) => {
           const st = useGameStore.getState();
           const snap = st.snapshot;
@@ -94,8 +150,17 @@ export const App: React.FC = () => {
       },
       onEscape: () => {
         const st = useGameStore.getState();
-        if (st.recipeBookOpen) st.setRecipeBookOpen(false);
-        else st.setPauseMenuOpen(!st.pauseMenuOpen);
+        if (st.introOpen) {
+          st.markIntroSeen();
+          st.setIntroOpen(false);
+          if (clientRef.current?.isLocal() && st.snapshot?.phase === 'lobby') {
+            clientRef.current.startDay();
+          }
+        } else if (st.recipeBookOpen) {
+          st.setRecipeBookOpen(false);
+        } else {
+          st.setPauseMenuOpen(!st.pauseMenuOpen);
+        }
       },
     });
     inputRef.current = input;
@@ -105,7 +170,7 @@ export const App: React.FC = () => {
       const snap = useGameStore.getState().snapshot;
       if (!snap || snap.phase !== 'day') return;
       const st = useGameStore.getState();
-      if (st.recipeBookOpen || st.pauseMenuOpen) {
+      if (st.introOpen || st.recipeBookOpen || st.pauseMenuOpen) {
         input.clearAll();
         return;
       }
@@ -143,7 +208,11 @@ export const App: React.FC = () => {
     audioRef.current?.unlock();
     void audioRef.current?.playBgm(mode === 'versus' ? 'bgm_rush_hour' : 'bgm_bistro_day');
     clientRef.current?.startLocal(mode, diff);
-    clientRef.current?.startDay();
+    if (!useGameStore.getState().introSeen) {
+      useGameStore.getState().setIntroOpen(true);
+    } else {
+      clientRef.current?.startDay();
+    }
   };
 
   const handleStartOnline = (roomId: string, mode: Parameters<GameClient['startLocal']>[0], diff: Parameters<GameClient['startLocal']>[1]) => {
@@ -169,6 +238,7 @@ export const App: React.FC = () => {
 
       {snapshot && (
         <TopHud
+          onOpenIntro={() => useGameStore.getState().setIntroOpen(true)}
           onToggleRecipeBook={() =>
             useGameStore.getState().setRecipeBookOpen(!useGameStore.getState().recipeBookOpen)
           }
@@ -194,10 +264,14 @@ export const App: React.FC = () => {
       )}
 
       {!snapshot && (
-        <LobbyScreen onStartLocal={handleStartLocal} onStartOnline={handleStartOnline} />
+        <LobbyScreen
+          onStartLocal={handleStartLocal}
+          onStartOnline={handleStartOnline}
+          onOpenIntro={() => useGameStore.getState().setIntroOpen(true)}
+        />
       )}
 
-      {snapshot && snapshot.phase === 'lobby' && (
+      {snapshot && snapshot.phase === 'lobby' && !introOpen && (
         <div className="overlay-backdrop">
           <div className="card-panel" style={{ textAlign: 'center', width: 'min(440px, 94vw)' }}>
             <div className="brand-title" style={{ fontSize: 22 }}>
@@ -206,11 +280,38 @@ export const App: React.FC = () => {
             <div className="brand-sub">
               Chế độ: {snapshot.mode.toUpperCase()} | Sẵn sàng mở quán
             </div>
-            <button className="btn-primary" onClick={() => clientRef.current?.startDay()}>
-              <GameIcon name="fastforward" size={18} />
-              Mở Cửa Ngày 1
-            </button>
+            <div className="row-controls" style={{ marginBottom: 0 }}>
+              <button className="btn-primary" onClick={() => clientRef.current?.startDay()}>
+                <GameIcon name="fastforward" size={18} />
+                Mở Cửa Ngày 1
+              </button>
+              <button className="btn-secondary" onClick={() => useGameStore.getState().setIntroOpen(true)}>
+                <GameIcon name="information" size={16} className="icon-tint-sky" />
+                Hướng dẫn
+              </button>
+            </div>
           </div>
+        </div>
+      )}
+
+      {snapshot && snapshot.phase === 'day' && heldHint && (
+        <div className="held-hint-pill">
+          <GameIcon
+            name={heldHint.icon}
+            size={15}
+            className={
+              heldHint.icon.startsWith('emote_')
+                ? undefined
+                : heldHint.icon === 'trashcan' || heldHint.icon === 'warning'
+                ? 'icon-tint-rose'
+                : heldHint.icon === 'fire'
+                ? 'icon-tint-amber'
+                : 'icon-tint-sky'
+            }
+          />
+          <strong>Đang cầm: {heldHint.name}</strong>
+          <span style={{ opacity: 0.75 }}>—</span>
+          <span>{heldHint.tip}</span>
         </div>
       )}
 
@@ -252,6 +353,8 @@ export const App: React.FC = () => {
 
       <RecipeBookModal onClose={() => useGameStore.getState().setRecipeBookOpen(false)} />
 
+      {introOpen && <IntroGuideModal onClose={handleCloseIntro} />}
+
       {pauseMenuOpen && (
         <div className="overlay-backdrop" onClick={() => useGameStore.getState().setPauseMenuOpen(false)}>
           <div className="card-panel" style={{ width: 'min(360px, 92vw)', textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
@@ -260,8 +363,19 @@ export const App: React.FC = () => {
               <button className="btn-primary" style={{ width: '100%' }} onClick={() => useGameStore.getState().setPauseMenuOpen(false)}>
                 Tiếp Tục Chơi
               </button>
+              <button
+                className="btn-secondary"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  useGameStore.getState().setPauseMenuOpen(false);
+                  useGameStore.getState().setIntroOpen(true);
+                }}
+              >
+                <GameIcon name="information" size={16} className="icon-tint-sky" />
+                Xem Hướng Dẫn
+              </button>
               <button className="btn-secondary" style={{ width: '100%' }} onClick={handleBackLobby}>
-                <GameIcon name="home" size={16} className="icon-tint-dark" />
+                <GameIcon name="home" size={16} className="icon-tint-sky" />
                 Về Sảnh Chính
               </button>
             </div>

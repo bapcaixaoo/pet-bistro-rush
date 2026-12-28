@@ -175,4 +175,45 @@ describe('Kitchen Logic, Fire, Solo Tab, 1v1 Sabotage & BFS', () => {
     expect(res.valid).toBe(false);
     expect(res.blockedTiles.length).toBeGreaterThan(0);
   });
+
+  it('starts normal difficulty with 5 hearts and 80 coins', () => {
+    const sim = new KitchenSim('coop', 'normal');
+    expect(sim.sides[0].hearts).toBe(5);
+    expect(sim.sides[0].maxHearts).toBe(5);
+    expect(sim.sides[0].coins).toBe(80);
+  });
+
+  it('supports direct crate-to-plate assembly for bread', () => {
+    const sim = new KitchenSim('coop', 'normal');
+    sim.startDay();
+    const chef = sim.chefs[0];
+    const breadCrate = sim.stations.find((s) => s.type === 'crate' && s.ingredientId === 'bread')!;
+    chef.held = {
+      id: 'p_clean',
+      itemId: 'plate_clean',
+      state: 'raw',
+      container: 'plate',
+      contents: [],
+    };
+    sim.handleInteractPress(chef, breadCrate);
+    expect(chef.held?.container).toBe('plate');
+    expect(chef.held?.contents).toContain('bread');
+  });
+
+  it('auto-pulls a clean plate when combining two compatible ingredients on a counter', () => {
+    const sim = new KitchenSim('coop', 'normal');
+    sim.startDay();
+    const chef = sim.chefs[0];
+    const counter = sim.stations.find((s) => s.type === 'counter')!;
+    counter.item = { id: 'b1', itemId: 'bread', state: 'raw' };
+    chef.held = { id: 'm1', itemId: 'meat_cooked', state: 'cooked' };
+    const cleanBefore = sim.sides[0].cleanDishesInRack;
+
+    sim.handleInteractPress(chef, counter);
+
+    expect(chef.held).toBeNull();
+    expect(counter.item?.container).toBe('plate');
+    expect(counter.item?.contents).toEqual(expect.arrayContaining(['bread', 'meat_cooked']));
+    expect(sim.sides[0].cleanDishesInRack).toBe(cleanBefore - 1);
+  });
 });

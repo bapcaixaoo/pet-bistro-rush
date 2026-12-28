@@ -14,7 +14,7 @@ export interface ShopBlueprint {
   maxCountVersus?: number;
 }
 
-export const SHOP_REROLL_COST = 15;
+export const SHOP_REROLL_COST = 10;
 export const SELL_REFUND_RATIO = 0.7;
 
 export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
@@ -22,7 +22,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'stove_fast',
     label: 'Bếp Nhanh',
     stationType: 'stove_fast',
-    price: 65,
+    price: 50,
     icon: 'fire',
     effectText: 'Nấu/chiên/hấp nhanh hơn +30%',
     glb: 'models/platformer/crate_strong.glb',
@@ -32,7 +32,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'cutting_pro',
     label: 'Thớt Pro',
     stationType: 'cutting_pro',
-    price: 55,
+    price: 40,
     icon: 'wrench',
     effectText: 'Thái nguyên liệu nhanh hơn +45%',
     glb: 'models/food/cutting_board_japanese.glb',
@@ -41,16 +41,16 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'sink_pressure',
     label: 'Bồn Rửa Áp Lực',
     stationType: 'sink_pressure',
-    price: 60,
+    price: 45,
     icon: 'emote_drop',
-    effectText: 'Rửa dĩa bẩn chỉ mất 1.1s',
+    effectText: 'Rửa dĩa bẩn chỉ mất 0.7s',
     glb: 'models/platformer/crate_strong.glb',
   },
   dining_table: {
     id: 'dining_table',
     label: 'Bàn Ăn Mới',
     stationType: 'dining_table',
-    price: 50,
+    price: 40,
     icon: 'multiplayer',
     effectText: 'Thêm 1 nhóm khách đồng thời',
     glb: 'models/dungeon/table.glb',
@@ -61,7 +61,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'plate_rack',
     label: 'Kệ Dĩa Sạch',
     stationType: 'plate_rack',
-    price: 40,
+    price: 30,
     icon: 'card_add',
     effectText: 'Tăng Quỹ Dĩa dùng chung +3 bộ',
     glb: 'models/platformer/crate_item.glb',
@@ -71,7 +71,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'counter',
     label: 'Quầy Chuyền Đồ',
     stationType: 'counter',
-    price: 25,
+    price: 20,
     icon: 'larger',
     effectText: 'Bề mặt trung chuyển & ghép món',
     glb: 'models/platformer/crate.glb',
@@ -80,7 +80,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'trash',
     label: 'Thùng Rác Phụ',
     stationType: 'trash',
-    price: 30,
+    price: 20,
     icon: 'trashcan',
     effectText: 'Hủy đồ hỏng nhanh (giữ vật chứa)',
     glb: 'models/food/barrel.glb',
@@ -89,7 +89,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'water_dispenser',
     label: 'Bình Nước Nhanh',
     stationType: 'water_dispenser',
-    price: 45,
+    price: 35,
     icon: 'emote_drop',
     effectText: 'Sẵn ca nước tự nạp 3.0s',
     glb: 'models/platformer/crate_item.glb',
@@ -98,7 +98,7 @@ export const SHOP_BLUEPRINTS: Record<string, ShopBlueprint> = {
     id: 'conveyor',
     label: 'Băng Chuyền',
     stationType: 'conveyor',
-    price: 75,
+    price: 55,
     icon: 'fastforward',
     effectText: 'Đẩy vật phẩm tự động mỗi 1.2s',
     glb: 'models/platformer/conveyor_belt.glb',

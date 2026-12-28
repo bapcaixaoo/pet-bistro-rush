@@ -200,7 +200,7 @@ export class KitchenSim {
     this.stations = layout.stations;
     this.stationMap = buildStationMap(this.stations);
 
-    const maxHearts = mode === 'versus' ? 3 : difficulty === 'challenge' ? 1 : 3;
+    const maxHearts = mode === 'versus' ? 4 : difficulty === 'challenge' ? 2 : 5;
     const sideCount = mode === 'versus' ? 2 : 1;
     this.sides = [];
     for (let s = 0; s < sideCount; s++) {
@@ -208,7 +208,7 @@ export class KitchenSim {
         side: s as SideId,
         hearts: maxHearts,
         maxHearts,
-        coins: 40,
+        coins: 80,
         totalTips: 0,
         combo: 0,
         maxCombo: 0,
@@ -250,7 +250,7 @@ export class KitchenSim {
     this.dayDuration = getDayDuration(this.day);
     this.dayTimeRemaining = this.dayDuration;
     this.overtimeTimer = 0;
-    this.spawnTimers = [1.8, 1.8];
+    this.spawnTimers = this.day === 1 ? [3.0, 3.0] : [2.2, 2.2];
   }
 
   private makeChef(index: number, side: SideId, x: number, y: number, skin: string): Chef {
@@ -329,7 +329,7 @@ export class KitchenSim {
     this.customers = [];
     this.thrownItems = [];
     this.floorItems = [];
-    this.spawnTimers = [1.5, 1.5];
+    this.spawnTimers = this.day === 1 ? [3.0, 3.0] : [2.2, 2.2];
 
     // Reset transient station timers & extinguish leftovers
     for (const st of this.stations) {
@@ -494,12 +494,12 @@ export class KitchenSim {
     }
 
     if (isInactiveSolo) {
-      // Inactive Solo chef stays in place and auto-assists chopping/washing at 75% speed
+      // Inactive Solo chef stays in place and auto-assists chopping/washing at 90% speed
       chef.vx = 0;
       chef.vy = 0;
-      const target = findBestInteractStation(chef, this.stationMap, 1.45);
+      const target = findBestInteractStation(chef, this.stationMap, 1.75);
       if (target) {
-        this.tryContinuousWork(chef, target, dt, 0.75);
+        this.tryContinuousWork(chef, target, dt, 0.9);
         if (chef.isWorking) chef.assistActive = true;
       }
       return;
@@ -508,13 +508,13 @@ export class KitchenSim {
     // Dash trigger
     if (inp.dashPressed && chef.dashCooldown <= 0) {
       chef.dashTimer = 0.22;
-      chef.dashCooldown = 1.6;
+      chef.dashCooldown = 1.2;
       this.events.push({ type: 'dash', side: chef.side, x: chef.x, y: chef.y });
     }
 
     // Movement
     const iceSlick = this.hasModifier('ice_slick');
-    const baseSpeed = (iceSlick ? 4.4 : 3.85) * (chef.dashTimer > 0 ? 2.3 : 1.0);
+    const baseSpeed = (iceSlick ? 4.8 : 4.35) * (chef.dashTimer > 0 ? 2.25 : 1.0);
     const len = Math.hypot(inp.mx, inp.my);
     const nx = len > 0.01 ? inp.mx / Math.max(1, len) : 0;
     const ny = len > 0.01 ? inp.my / Math.max(1, len) : 0;
@@ -537,7 +537,7 @@ export class KitchenSim {
     const resolved = resolveChefMovement(
       chef.x + chef.vx * dt,
       chef.y + chef.vy * dt,
-      0.34,
+      0.28,
       this.width,
       this.height,
       this.stationMap
@@ -551,7 +551,7 @@ export class KitchenSim {
     }
 
     // Interact press (E / Space)
-    const station = findBestInteractStation(chef, this.stationMap, 1.5);
+    const station = findBestInteractStation(chef, this.stationMap, 1.75);
     if (inp.interactPressed) {
       if (station) {
         this.handleInteractPress(chef, station);
@@ -748,17 +748,28 @@ export class KitchenSim {
       return;
     }
 
-    // Crate (infinite raw ingredient)
+    // Crate (infinite raw ingredient; also supports direct crate-to-plate assembly!)
     if (st.type === 'crate' && st.ingredientId) {
+      const rawCrateItem: HeldItem = {
+        id: this.genId('item'),
+        itemId: st.ingredientId,
+        state: 'raw',
+        container: st.ingredientId === 'cup_empty' ? 'cup' : undefined,
+        label: getItemLabel(st.ingredientId),
+      };
       if (!chef.held) {
-        chef.held = {
-          id: this.genId('item'),
-          itemId: st.ingredientId,
-          state: 'raw',
-          container: st.ingredientId === 'cup_empty' ? 'cup' : undefined,
-          label: getItemLabel(st.ingredientId),
-        };
+        chef.held = rawCrateItem;
         this.events.push({ type: 'pickup', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+      } else if (
+        chef.held.itemId === 'plate_clean' ||
+        chef.held.itemId === 'bowl_clean' ||
+        Boolean(chef.held.contents)
+      ) {
+        const assembled = tryAssembleOnContainer(chef.held, rawCrateItem, this.unlockedMenus);
+        if (assembled) {
+          chef.held = assembled;
+          this.events.push({ type: 'pickup', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+        }
       }
       return;
     }
@@ -933,6 +944,31 @@ export class KitchenSim {
           this.events.push({ type: 'pickup', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
           return;
         }
+        // Forgiving QoL: combining 2 compatible non-container ingredients on a counter auto-pulls 1 clean plate
+        const neitherContainer =
+          !st.item.container && !chef.held.container && !st.item.contents && !chef.held.contents;
+        if (neitherContainer && sideState.cleanDishesInRack > 0) {
+          const freshPlate: HeldItem = {
+            id: this.genId('plate'),
+            itemId: 'plate_clean',
+            state: 'raw',
+            container: 'plate',
+            contents: [],
+            label: 'Dĩa sạch',
+          };
+          const step1 = tryAssembleOnContainer(freshPlate, st.item, this.unlockedMenus);
+          const step2 = step1 ? tryAssembleOnContainer(step1, chef.held, this.unlockedMenus) : null;
+          if (step2) {
+            sideState.cleanDishesInRack--;
+            const rack = this.stations.find((s) => s.side === chef.side && s.type === 'plate_rack');
+            if (rack) rack.cleanStack = sideState.cleanDishesInRack;
+            st.item = step2;
+            st.progress = 0;
+            chef.held = null;
+            this.events.push({ type: 'place', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+            return;
+          }
+        }
         // Swap items cleanly
         const tmp = st.item;
         st.item = chef.held;
@@ -944,18 +980,18 @@ export class KitchenSim {
   }
 
   private tryContinuousWork(chef: Chef, st: Station, dt: number, speedMult: number): void {
-    // Method 2: Emergency bare-hand fire extinguish (1.8s hold, 4.0s cooldown)
+    // Method 2: Emergency bare-hand fire extinguish (1.2s hold, 2.5s cooldown)
     if (st.onFire && chef.extinguishCooldown <= 0) {
       chef.isWorking = true;
       chef.workType = 'extinguish';
-      st.progress += (dt * speedMult) / 1.8;
+      st.progress += (dt * speedMult) / 1.2;
       if (st.progress >= 1) {
         st.onFire = false;
         st.fireTimer = 0;
         st.spreadTimer = 0;
         st.burnProgress = 0;
         st.progress = 0;
-        chef.extinguishCooldown = 4.0;
+        chef.extinguishCooldown = 2.5;
         chef.stats.firesExtinguished++;
         this.sides[chef.side].firesExtinguished++;
         this.events.push({ type: 'fire_extinguish', side: chef.side, x: st.x + 0.5, y: st.y + 0.5, label: 'hand' });
@@ -989,7 +1025,7 @@ export class KitchenSim {
     if ((st.type === 'sink' || st.type === 'sink_pressure') && st.dirtyStack > 0) {
       chef.isWorking = true;
       chef.workType = 'wash';
-      const washTime = st.type === 'sink_pressure' ? 1.1 : 2.2;
+      const washTime = st.type === 'sink_pressure' ? 0.7 : 1.4;
       st.progress += (dt * speedMult) / washTime;
       if (st.progress >= 1) {
         st.progress = 0;
@@ -1020,12 +1056,12 @@ export class KitchenSim {
       if (st.onFire) {
         st.fireTimer += dt;
         st.spreadTimer += dt;
-        if (st.spreadTimer >= 6.0) {
+        if (st.spreadTimer >= 10.0) {
           st.spreadTimer = 0;
           this.spreadFireFrom(st);
         }
-        // Check emergency sprinkler threshold (single fire >= 15s)
-        if (st.fireTimer >= 15.0) {
+        // Check emergency sprinkler threshold (single fire >= 22s)
+        if (st.fireTimer >= 22.0) {
           this.triggerEmergencySprinkler(st.side);
           break;
         }
@@ -1135,11 +1171,11 @@ export class KitchenSim {
   }
 
   private getSpawnInterval(side: SideId): number {
-    const dayScale = Math.max(0.45, 1.0 - (this.day - 1) * 0.04);
-    let base = 9.5 * dayScale;
-    if (this.mode === 'solo') base *= 1.54; // ~65% customer pace
-    if (this.sides[side]?.rushHourTimer > 0) base /= 1.35;
-    return Math.max(3.2, base);
+    const dayScale = Math.max(0.45, 1.0 - (this.day - 1) * 0.038);
+    let base = 12.0 * dayScale;
+    if (this.mode === 'solo') base *= 1.45;
+    if (this.sides[side]?.rushHourTimer > 0) base /= 1.3;
+    return Math.max(4.6, base);
   }
 
   private updateCustomers(dt: number): void {
@@ -1241,20 +1277,25 @@ export class KitchenSim {
       (s) => s.side === side && s.type === 'dining_table' && !s.seatOccupiedBy && !s.item
     );
     const activeCount = this.customers.filter((c) => c.side === side && (c.state === 'entering' || c.state === 'seated' || c.state === 'eating')).length;
-    const maxTables = this.mode === 'solo' ? Math.max(1, this.stations.filter((s) => s.side === side && s.type === 'dining_table').length - 1) : 6;
+    const baseMax = this.mode === 'solo' ? Math.max(1, this.stations.filter((s) => s.side === side && s.type === 'dining_table').length - 1) : 6;
+    const maxTables = this.day === 1 ? Math.min(2, baseMax) : baseMax;
     if (tables.length === 0 || activeCount >= maxTables) return false;
 
     const tbl = tables[Math.floor(this.rng() * tables.length)];
     const door = getCustomerDoor(this.stations, side);
-    const dish = dishes[Math.floor(this.rng() * dishes.length)];
+    const dishPool =
+      this.day === 1 ? dishes.filter((d) => d.id !== 'burger_cheese_double') : dishes;
+    const selectableDishes = dishPool.length > 0 ? dishPool : dishes;
+    const dish = selectableDishes[Math.floor(this.rng() * selectableDishes.length)];
     const isVip = forceVip || (vipUnlocked && this.rng() < Math.min(0.42, 0.14 + this.day * 0.02));
     const petModel = isVip
       ? PET_MODELS_VIP[Math.floor(this.rng() * PET_MODELS_VIP.length)]
       : PET_MODELS_NORMAL[Math.floor(this.rng() * PET_MODELS_NORMAL.length)];
 
-    const basePatience = Math.max(24, 42 - this.day * 0.8);
+    const basePatience =
+      Math.max(42, 68 - (this.day - 1) * 1.4) * (this.mode === 'solo' ? 1.15 : 1.0);
     const maxPatience = isVip
-      ? basePatience * (forceVip ? 0.72 * 0.8 : 0.72)
+      ? basePatience * (forceVip ? 0.8 * 0.85 : 0.8)
       : basePatience;
 
     const cust: Customer = {
@@ -1411,9 +1452,12 @@ export class KitchenSim {
   }
 
   public finishDay(): void {
-    const bonusCoins = this.hasModifier('ice_slick') ? 30 : 0;
+    const bonusCoins = 25 + (this.hasModifier('ice_slick') ? 30 : 0);
     for (const s of this.sides) {
       s.coins += bonusCoins;
+      if (s.customersLost === 0 && s.hearts < s.maxHearts) {
+        s.hearts = Math.min(s.maxHearts, s.hearts + 1);
+      }
       const stars =
         s.customersLost === 0 && s.hearts === s.maxHearts
           ? 5

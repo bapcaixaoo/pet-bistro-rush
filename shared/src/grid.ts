@@ -315,7 +315,7 @@ export function resolveChefMovement(
 export function findBestInteractStation(
   chef: Chef,
   stationMap: Map<string, Station>,
-  maxReach = 1.45
+  maxReach = 1.75
 ): Station | null {
   const { dx, dy } = DIR_DELTA[chef.dir];
   const probeX = chef.x + dx * 0.72;

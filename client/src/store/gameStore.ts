@@ -7,8 +7,18 @@ export interface ProjectedBubble {
   screenY: number;
   dishId: string;
   label: string;
+  ingredients: string[];
   patienceRatio: number;
   isVip: boolean;
+}
+
+export interface StationOverlay {
+  id: string;
+  screenX: number;
+  screenY: number;
+  progress: number;
+  kind: 'chop' | 'cook' | 'burn' | 'wash' | 'fire' | 'extinguish' | 'dirty';
+  label?: string;
 }
 
 export interface LocalRecord {
@@ -20,6 +30,15 @@ export interface LocalRecord {
 const AUDIO_PREF_KEY = 'pet_bistro_audio_muted';
 const RECORD_KEY = 'pet_bistro_record_v1';
 const SESSION_TOKEN_KEY = 'pet_bistro_session_token';
+const INTRO_SEEN_KEY = 'pet_bistro_intro_seen_v1';
+
+function loadIntroSeen(): boolean {
+  try {
+    return localStorage.getItem(INTRO_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function loadMuted(): boolean {
   try {
@@ -51,11 +70,14 @@ export interface GameStoreState {
   selectedDifficulty: Difficulty;
   recipeBookOpen: boolean;
   pauseMenuOpen: boolean;
+  introOpen: boolean;
+  introSeen: boolean;
   muted: boolean;
   selectedOfferId: string | null;
   selectedTile: { x: number; y: number } | null;
   nightRotateDir: Direction;
   bubbles: ProjectedBubble[];
+  stationOverlays: StationOverlay[];
   record: LocalRecord;
 
   setSnapshot: (snap: SimSnapshot | null) => void;
@@ -64,11 +86,14 @@ export interface GameStoreState {
   setSelection: (mode: GameMode, difficulty: Difficulty) => void;
   setRecipeBookOpen: (open: boolean) => void;
   setPauseMenuOpen: (open: boolean) => void;
+  setIntroOpen: (open: boolean) => void;
+  markIntroSeen: () => void;
   toggleMute: () => void;
   setSelectedOffer: (offerId: string | null) => void;
   setSelectedTile: (tile: { x: number; y: number } | null) => void;
   cycleNightDir: () => void;
   setBubbles: (bubbles: ProjectedBubble[]) => void;
+  setStationOverlays: (overlays: StationOverlay[]) => void;
   saveRecordIfBetter: (day: number, tip: number, combo: number) => void;
   resetMatchState: () => void;
 }
@@ -93,11 +118,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   selectedDifficulty: 'normal',
   recipeBookOpen: false,
   pauseMenuOpen: false,
+  introOpen: false,
+  introSeen: loadIntroSeen(),
   muted: loadMuted(),
   selectedOfferId: null,
   selectedTile: null,
   nightRotateDir: 'E',
   bubbles: [],
+  stationOverlays: [],
   record: loadRecord(),
 
   setSnapshot: (snapshot) => set({ snapshot }),
@@ -114,6 +142,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setSelection: (selectedMode, selectedDifficulty) => set({ selectedMode, selectedDifficulty }),
   setRecipeBookOpen: (recipeBookOpen) => set({ recipeBookOpen }),
   setPauseMenuOpen: (pauseMenuOpen) => set({ pauseMenuOpen }),
+  setIntroOpen: (introOpen) => set({ introOpen }),
+  markIntroSeen: () => {
+    try {
+      localStorage.setItem(INTRO_SEEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+    set({ introSeen: true });
+  },
   toggleMute: () => {
     const next = !get().muted;
     try {
@@ -130,6 +167,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({ nightRotateDir: DIRS[(idx + 1) % 4] });
   },
   setBubbles: (bubbles) => set({ bubbles }),
+  setStationOverlays: (stationOverlays) => set({ stationOverlays }),
   saveRecordIfBetter: (day, tip, combo) => {
     const cur = get().record;
     const next: LocalRecord = {
@@ -153,5 +191,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       recipeBookOpen: false,
       pauseMenuOpen: false,
       bubbles: [],
+      stationOverlays: [],
     }),
 }));
