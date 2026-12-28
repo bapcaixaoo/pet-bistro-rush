@@ -89,6 +89,35 @@ export const PET_MODELS_VIP = [
   'models/pets/animal_yeti.glb',
 ];
 
+export const PATIENCE_SCALE = 4;
+export const BASE_PATIENCE_DAY1 = 68;
+export const BASE_PATIENCE_DAY_DECAY = 1.4;
+export const BASE_PATIENCE_FLOOR = 42;
+export const SOLO_PATIENCE_MULT = 1.15;
+export const VIP_PATIENCE_MULT = 0.8;
+export const SABOTAGE_VIP_PATIENCE_MULT = 0.85;
+export const SERVICE_CALM_RADIUS = 1.8;
+export const SERVICE_CALM_DRAIN_MULT = 0.5;
+export const CUSTOMER_URGENT_SECONDS = 15;
+export const MAX_SIM_DT = 0.25;
+
+export function computeCustomerMaxPatience(
+  day: number,
+  mode: GameMode,
+  _difficulty: Difficulty,
+  isVip: boolean,
+  sabotageVip = false
+): number {
+  const safeDay = Math.max(1, day);
+  const rawBase =
+    Math.max(BASE_PATIENCE_FLOOR, BASE_PATIENCE_DAY1 - (safeDay - 1) * BASE_PATIENCE_DAY_DECAY) *
+    (mode === 'solo' ? SOLO_PATIENCE_MULT : 1.0);
+  const rawPatience = isVip
+    ? rawBase * VIP_PATIENCE_MULT * (sabotageVip ? SABOTAGE_VIP_PATIENCE_MULT : 1.0)
+    : rawBase;
+  return Math.round(rawPatience * PATIENCE_SCALE * 100) / 100;
+}
+
 export interface ChefInputState {
   mx: number; // -1..1
   my: number; // -1..1
@@ -406,8 +435,12 @@ export class KitchenSim {
   /**
    * Advances simulation by `dt` seconds (pure math on y = 0 plane, fixed 15 Hz on server).
    */
-  public step(dt: number): SimEvent[] {
+  public step(rawDt: number): SimEvent[] {
     if (this.phase !== 'day') {
+      return [];
+    }
+    const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(MAX_SIM_DT, rawDt)) : 0;
+    if (dt <= 0) {
       return [];
     }
     this.tick++;
@@ -1212,10 +1245,19 @@ export class KitchenSim {
           c.y += (dy / dist) * speed * dt;
         }
       } else if (c.state === 'seated') {
-        const prevRatio = c.patience / c.maxPatience;
-        c.patience -= dt;
-        const ratio = c.patience / c.maxPatience;
-        if (prevRatio >= 0.2 && ratio < 0.2 && ratio > 0) {
+        const prevPatience = c.patience;
+        const chefAttending = this.chefs.some(
+          (chef) =>
+            chef.side === c.side &&
+            (Math.hypot(chef.x - c.x, chef.y - c.y) <= SERVICE_CALM_RADIUS ||
+              (chef.held !== null &&
+                chef.held.itemId === c.orderDishId &&
+                chef.held.state !== 'burnt' &&
+                chef.held.state !== 'melted'))
+        );
+        const drainMult = chefAttending ? SERVICE_CALM_DRAIN_MULT : 1.0;
+        c.patience = Math.max(0, c.patience - dt * drainMult);
+        if (prevPatience >= CUSTOMER_URGENT_SECONDS && c.patience < CUSTOMER_URGENT_SECONDS && c.patience > 0) {
           this.events.push({ type: 'customer_angry', side: c.side, x: c.x, y: c.y });
         }
         if (c.patience <= 0) {
@@ -1292,11 +1334,13 @@ export class KitchenSim {
       ? PET_MODELS_VIP[Math.floor(this.rng() * PET_MODELS_VIP.length)]
       : PET_MODELS_NORMAL[Math.floor(this.rng() * PET_MODELS_NORMAL.length)];
 
-    const basePatience =
-      Math.max(42, 68 - (this.day - 1) * 1.4) * (this.mode === 'solo' ? 1.15 : 1.0);
-    const maxPatience = isVip
-      ? basePatience * (forceVip ? 0.8 * 0.85 : 0.8)
-      : basePatience;
+    const maxPatience = computeCustomerMaxPatience(
+      this.day,
+      this.mode,
+      this.difficulty,
+      isVip,
+      forceVip
+    );
 
     const cust: Customer = {
       id: this.genId('cust'),

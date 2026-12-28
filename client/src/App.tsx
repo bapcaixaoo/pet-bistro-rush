@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DISHES, INGREDIENTS, getItemLabel } from '@pet-bistro/shared';
 import { AudioManager } from './audio/AudioManager';
 import { InputController } from './input/InputController';
 import { GameClient } from './net/GameClient';
 import { BistroScene } from './scene/BistroScene';
+import { COUNTER_TOP_Y, TABLE_TOP_Y, BOARD_TOP_Y, TILE_SIZE } from './engine/assetScale';
 import { useGameStore } from './store/gameStore';
 import { LobbyScreen } from './components/LobbyScreen';
 import { TopHud } from './components/TopHud';
@@ -28,8 +29,25 @@ export const App: React.FC = () => {
   const pauseMenuOpen = useGameStore((s) => s.pauseMenuOpen);
   const recipeBookOpen = useGameStore((s) => s.recipeBookOpen);
   const introOpen = useGameStore((s) => s.introOpen);
+  const debugOverlayOpen = useGameStore((s) => s.debugOverlayOpen);
   const mySide = useGameStore((s) => s.mySide);
   const chefIndex = useGameStore((s) => s.chefIndex);
+  const [debugStats, setDebugStats] = useState<{
+    fps: number;
+    qualityLevel: 'high' | 'low';
+    tileSize: number;
+    heights: Record<string, number>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!debugOverlayOpen) return;
+    const sample = () => {
+      if (sceneRef.current) setDebugStats(sceneRef.current.getDebugStats());
+    };
+    sample();
+    const id = setInterval(sample, 500);
+    return () => clearInterval(id);
+  }, [debugOverlayOpen]);
 
   const handleCloseIntro = () => {
     const st = useGameStore.getState();
@@ -148,6 +166,9 @@ export const App: React.FC = () => {
           void document.exitFullscreen().catch(() => {});
         }
       },
+      onToggleDebug: () => {
+        useGameStore.getState().toggleDebugOverlay();
+      },
       onEscape: () => {
         const st = useGameStore.getState();
         if (st.introOpen) {
@@ -260,6 +281,24 @@ export const App: React.FC = () => {
         <div className="status-banner">
           <GameIcon name={connectionStatus === 'error' ? 'warning' : 'hourglass'} size={15} />
           <span>{connectionMessage}</span>
+        </div>
+      )}
+
+      {debugOverlayOpen && debugStats && (
+        <div className="debug-panel">
+          <div className="debug-panel-title">[F9] Debug Scale & Perf</div>
+          <div>FPS: {debugStats.fps} | Quality: {debugStats.qualityLevel}</div>
+          <div>TILE_SIZE: {debugStats.tileSize.toFixed(2)}</div>
+          <div>
+            Y: counter={COUNTER_TOP_Y.toFixed(2)} board={BOARD_TOP_Y.toFixed(2)} table={TABLE_TOP_Y.toFixed(2)}
+          </div>
+          <div>
+            Chef: {debugStats.heights.chef?.toFixed(2) ?? '-'}T | Pet: {debugStats.heights.petNormal?.toFixed(2) ?? '-'}T | VIP: {debugStats.heights.petVip?.toFixed(2) ?? '-'}T
+          </div>
+          <div>
+            Plate: {debugStats.heights.plate?.toFixed(2) ?? '-'}T | Dish: {debugStats.heights.dish?.toFixed(2) ?? '-'}T | Ing: {debugStats.heights.ingredient?.toFixed(2) ?? '-'}T
+          </div>
+          <div>Tile ref: {TILE_SIZE.toFixed(2)}</div>
         </div>
       )}
 

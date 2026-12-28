@@ -2,6 +2,20 @@ import React from 'react';
 import { GameIcon } from './GameIcon';
 import { useGameStore } from '../store/gameStore';
 
+export function formatPatienceTime(seconds: number): string {
+  const s = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
+  if (s >= 60) {
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+  return `${s}s`;
+}
+
+export function getPatienceBarColor(ratio: number): string {
+  if (ratio > 0.5) return '#2dd4bf';
+  if (ratio >= 0.25) return '#fbbf24';
+  return '#fb7185';
+}
+
 export const OrderBubbleOverlay: React.FC = () => {
   const bubbles = useGameStore((s) => s.bubbles);
   const overlays = useGameStore((s) => s.stationOverlays);
@@ -47,11 +61,11 @@ export const OrderBubbleOverlay: React.FC = () => {
       })}
 
       {bubbles.map((b) => {
-        const pct = Math.round(b.patienceRatio * 100);
-        const color =
-          b.patienceRatio >= 0.5 ? '#2dd4bf' : b.patienceRatio >= 0.25 ? '#fbbf24' : '#fb7185';
-        const isWarn = b.patienceRatio >= 0.25 && b.patienceRatio < 0.5;
-        const isUrgent = b.patienceRatio < 0.25;
+        const ratio = Math.max(0, Math.min(1, b.patienceRatio));
+        const pct = Math.round(ratio * 100);
+        const color = getPatienceBarColor(ratio);
+        const isUrgent = b.patienceRemaining < 15;
+        const isWarn = !isUrgent && ratio < 0.5;
         return (
           <div
             key={b.id}
@@ -65,8 +79,13 @@ export const OrderBubbleOverlay: React.FC = () => {
             {b.ingredients.length > 0 && (
               <div className="order-ings">{b.ingredients.join(' + ')}</div>
             )}
-            <div className="patience-track">
-              <div className="patience-fill" style={{ width: `${pct}%`, background: color }} />
+            <div className="patience-row">
+              <div className="patience-track">
+                <div className="patience-fill" style={{ width: `${pct}%`, background: color }} />
+              </div>
+              <span className={`patience-time ${isUrgent ? 'urgent' : ''}`}>
+                {formatPatienceTime(b.patienceRemaining)}
+              </span>
             </div>
           </div>
         );

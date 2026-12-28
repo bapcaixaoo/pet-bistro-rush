@@ -9,6 +9,8 @@ export interface ProjectedBubble {
   label: string;
   ingredients: string[];
   patienceRatio: number;
+  patienceRemaining: number;
+  maxPatience: number;
   isVip: boolean;
 }
 
@@ -72,6 +74,7 @@ export interface GameStoreState {
   pauseMenuOpen: boolean;
   introOpen: boolean;
   introSeen: boolean;
+  debugOverlayOpen: boolean;
   muted: boolean;
   selectedOfferId: string | null;
   selectedTile: { x: number; y: number } | null;
@@ -88,6 +91,7 @@ export interface GameStoreState {
   setPauseMenuOpen: (open: boolean) => void;
   setIntroOpen: (open: boolean) => void;
   markIntroSeen: () => void;
+  toggleDebugOverlay: () => void;
   toggleMute: () => void;
   setSelectedOffer: (offerId: string | null) => void;
   setSelectedTile: (tile: { x: number; y: number } | null) => void;
@@ -120,6 +124,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   pauseMenuOpen: false,
   introOpen: false,
   introSeen: loadIntroSeen(),
+  debugOverlayOpen: false,
   muted: loadMuted(),
   selectedOfferId: null,
   selectedTile: null,
@@ -151,6 +156,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
     set({ introSeen: true });
   },
+  toggleDebugOverlay: () => set({ debugOverlayOpen: !get().debugOverlayOpen }),
   toggleMute: () => {
     const next = !get().muted;
     try {

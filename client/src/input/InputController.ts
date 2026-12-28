@@ -4,6 +4,7 @@ export interface InputCallbacks {
   onToggleRecipeBook: () => void;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
+  onToggleDebug?: () => void;
   onEscape: () => void;
   onAnyKey: () => void;
 }
@@ -93,6 +94,10 @@ export class InputController {
         break;
       case 'KeyF':
         this.callbacks.onToggleFullscreen();
+        break;
+      case 'F9':
+        e.preventDefault();
+        this.callbacks.onToggleDebug?.();
         break;
       case 'Escape':
         this.clearAll();

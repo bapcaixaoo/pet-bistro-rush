@@ -13,6 +13,7 @@ function runHeadlessBotDay(sim: KitchenSim): void {
       serveTimer = 0;
       const seated = sim.customers.find((c) => c.state === 'seated');
       if (seated) {
+        expect(seated.maxPatience).toBeGreaterThan(sim.dayDuration);
         const tbl = sim.stations.find((s) => s.id === seated.tableId) ?? table;
         const chef = sim.chefs[0];
         const dish = DISHES[seated.orderDishId];

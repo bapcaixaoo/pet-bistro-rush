@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { KitchenSim, validateKitchenLayout } from '@pet-bistro/shared';
+import {
+  computeCustomerMaxPatience,
+  CUSTOMER_URGENT_SECONDS,
+  KitchenSim,
+  MAX_SIM_DT,
+  PATIENCE_SCALE,
+  validateKitchenLayout,
+} from '@pet-bistro/shared';
 
 describe('Kitchen Logic, Fire, Solo Tab, 1v1 Sabotage & BFS', () => {
   it('runs chop -> cook -> burn -> fire -> mug extinguish AND bare-hand extinguish', () => {
@@ -215,5 +222,126 @@ describe('Kitchen Logic, Fire, Solo Tab, 1v1 Sabotage & BFS', () => {
     expect(counter.item?.container).toBe('plate');
     expect(counter.item?.contents).toEqual(expect.arrayContaining(['bread', 'meat_cooked']));
     expect(sim.sides[0].cleanDishesInRack).toBe(cleanBefore - 1);
+  });
+});
+
+describe('Customer Patience x4 & Drain-Rate Audit', () => {
+  it('quadruples maxPatience across coop/versus/solo and normal/vip without clamping to dayDuration', () => {
+    expect(PATIENCE_SCALE).toBe(4);
+    expect(computeCustomerMaxPatience(1, 'coop', 'normal', false)).toBe(272);
+    expect(computeCustomerMaxPatience(1, 'coop', 'challenge', false)).toBe(272);
+    expect(computeCustomerMaxPatience(1, 'coop', 'normal', true)).toBe(217.6);
+    expect(computeCustomerMaxPatience(1, 'versus', 'normal', true, true)).toBe(184.96);
+    expect(computeCustomerMaxPatience(1, 'solo', 'normal', false)).toBe(312.8);
+    expect(computeCustomerMaxPatience(1, 'solo', 'normal', true)).toBe(250.24);
+    // Floor at Day 20+
+    expect(computeCustomerMaxPatience(20, 'coop', 'normal', false)).toBe(168);
+    expect(computeCustomerMaxPatience(20, 'coop', 'normal', true)).toBe(134.4);
+    expect(computeCustomerMaxPatience(20, 'solo', 'normal', false)).toBe(193.2);
+
+    const sim = new KitchenSim('coop', 'normal', () => 0.1);
+    sim.startDay();
+    for (let i = 0; i < 40; i++) sim.step(0.1);
+    expect(sim.customers.length).toBeGreaterThan(0);
+    const spawned = sim.customers[0];
+    expect(spawned.maxPatience).toBe(272);
+    expect(spawned.maxPatience).toBeGreaterThan(sim.dayDuration);
+  });
+
+  it('slows patience drain to x0.5 when a chef is nearby or holding the ordered dish', () => {
+    const sim = new KitchenSim('coop', 'normal', () => 0.1);
+    sim.startDay();
+    const table = sim.stations.find((s) => s.type === 'dining_table')!;
+    const cust = {
+      id: 'cust_calm',
+      side: 0 as const,
+      petModel: 'models/pets/animal_cat.glb',
+      isVip: false,
+      tableId: table.id,
+      x: table.x + 0.5,
+      y: table.y + 0.5,
+      targetX: table.x + 0.5,
+      targetY: table.y + 0.5,
+      state: 'seated' as const,
+      orderDishId: 'burger',
+      patience: 272,
+      maxPatience: 272,
+      eatTimer: 5.0,
+    };
+    sim.customers.push(cust);
+    table.seatOccupiedBy = cust.id;
+
+    // Far & empty-handed: drains at x1.0
+    sim.chefs[0].x = 2.5;
+    sim.chefs[0].y = 2.5;
+    sim.chefs[0].held = null;
+    sim.chefs[1].x = 2.5;
+    sim.chefs[1].y = 2.5;
+    sim.chefs[1].held = null;
+    sim.step(0.2);
+    expect(cust.patience).toBeCloseTo(271.8, 3);
+
+    // Nearby (<= 1.8 tiles): drains at x0.5
+    sim.chefs[0].x = cust.x - 1.0;
+    sim.chefs[0].y = cust.y;
+    sim.step(0.2);
+    expect(cust.patience).toBeCloseTo(271.7, 3);
+
+    // Far, holding exact ordered dish: drains at x0.5
+    sim.chefs[0].x = 2.5;
+    sim.chefs[0].y = 2.5;
+    sim.chefs[0].held = { id: 'h1', itemId: 'burger', state: 'cooked', container: 'plate' };
+    sim.step(0.2);
+    expect(cust.patience).toBeCloseTo(271.6, 3);
+  });
+
+  it('clamps dt spikes and invalid dt values and triggers urgent/leave accurately', () => {
+    const sim = new KitchenSim('coop', 'normal', () => 0.1);
+    sim.startDay();
+    const table = sim.stations.find((s) => s.type === 'dining_table')!;
+    const cust = {
+      id: 'cust_spike',
+      side: 0 as const,
+      petModel: 'models/pets/animal_cat.glb',
+      isVip: false,
+      tableId: table.id,
+      x: table.x + 0.5,
+      y: table.y + 0.5,
+      targetX: table.x + 0.5,
+      targetY: table.y + 0.5,
+      state: 'seated' as const,
+      orderDishId: 'burger',
+      patience: 272,
+      maxPatience: 272,
+      eatTimer: 5.0,
+    };
+    sim.customers.push(cust);
+    table.seatOccupiedBy = cust.id;
+    sim.chefs[0].x = 2.5;
+    sim.chefs[0].y = 2.5;
+    sim.chefs[1].x = 2.5;
+    sim.chefs[1].y = 2.5;
+
+    // Invalid dt does not drain
+    sim.step(Number.NaN);
+    sim.step(-5);
+    expect(cust.patience).toBe(272);
+
+    // Huge spike drains at most MAX_SIM_DT
+    sim.step(15.0);
+    expect(cust.patience).toBeCloseTo(272 - MAX_SIM_DT, 4);
+
+    // Crossing CUSTOMER_URGENT_SECONDS (15s) emits customer_angry
+    cust.patience = CUSTOMER_URGENT_SECONDS + 0.05;
+    const evsUrgent = sim.step(0.1);
+    expect(evsUrgent.some((e) => e.type === 'customer_angry')).toBe(true);
+
+    // Full depletion leaves angry and costs 1 heart
+    const heartsBefore = sim.sides[0].hearts;
+    cust.patience = 0.05;
+    const evsLeave = sim.step(0.1);
+    expect(evsLeave.some((e) => e.type === 'customer_leave')).toBe(true);
+    expect(cust.state).toBe('leaving_angry');
+    expect(sim.sides[0].hearts).toBe(heartsBefore - 1);
   });
 });

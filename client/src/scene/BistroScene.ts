@@ -15,8 +15,30 @@ import {
   type SimSnapshot,
   type Station,
 } from '@pet-bistro/shared';
-import { AssetLoader, type ModelBounds } from './AssetLoader';
+import { AssetLoader } from './AssetLoader';
 import { Vfx3DEngine } from './Vfx3DEngine';
+import {
+  BOARD_TOP_Y,
+  buildFallbackChefMesh,
+  buildFallbackPetMesh,
+  CONVEYOR_TOP_Y,
+  COUNTER_TOP_Y,
+  FLOOR_Y,
+  getStationLandingY,
+  getVfxScale,
+  HAND_OFFSET,
+  normalizeAssetTransform,
+  PAN_INNER_Y,
+  PLATE_TOP_Y,
+  POT_INNER_Y,
+  resolveAssetScaleRule,
+  TABLE_TOP_Y,
+  TILE_SIZE,
+  WALL_HALF_TOP_Y,
+  WALL_HEIGHT,
+  type AssetScaleRule,
+  type NormalizedTransformResult,
+} from '../engine/assetScale';
 import type { ProjectedBubble, StationOverlay } from '../store/gameStore';
 
 const DIR_ANGLE: Record<Direction, number> = {
@@ -45,6 +67,8 @@ interface DynamicEntity {
   targetZ: number;
   targetRotY: number;
   walkPhase: number;
+  entityTopY: number;
+  footprintWidth: number;
   disposed: boolean;
 }
 
@@ -139,6 +163,7 @@ export class BistroScene {
   private lastFrameTime = performance.now();
   private fpsSamples = 0;
   private fpsTimer = 0;
+  private currentFps = 60;
   private qualityLevel: 'high' | 'low' = 'high';
   private activeChefIndex = 0;
   private animTime = 0;
@@ -153,19 +178,6 @@ export class BistroScene {
   private arrowGeo = new THREE.ConeGeometry(0.24, 0.52, 6);
   private coinGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.05, 10);
   private coinMat = new THREE.MeshStandardMaterial({ color: 0xffc933, roughness: 0.3, metalness: 0.25, emissive: 0x6b4500, emissiveIntensity: 0.3 });
-
-  // Shared placeholder geometries/materials (used immediately while GLB loads or if a GLB fails)
-  private phChefBodyGeo = new THREE.CylinderGeometry(0.22, 0.28, 0.58, 10);
-  private phChefHeadGeo = new THREE.SphereGeometry(0.22, 10, 10);
-  private phChefHatGeo = new THREE.CylinderGeometry(0.2, 0.18, 0.22, 10);
-  private phChefBodyMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.7 });
-  private phChefBodyMatAlt = new THREE.MeshStandardMaterial({ color: 0xa78bfa, roughness: 0.7 });
-  private phChefSkinMat = new THREE.MeshStandardMaterial({ color: 0xffd7b5, roughness: 0.75 });
-  private phChefHatMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-  private phPetBodyGeo = new THREE.BoxGeometry(0.56, 0.52, 0.56);
-  private phPetEarGeo = new THREE.BoxGeometry(0.16, 0.22, 0.12);
-  private phPetMat = new THREE.MeshStandardMaterial({ color: 0xf4c7a1, roughness: 0.75 });
-  private phPetVipMat = new THREE.MeshStandardMaterial({ color: 0xffdf7e, roughness: 0.65 });
 
   constructor(canvas: HTMLCanvasElement, callbacks: BistroSceneCallbacks) {
     this.canvas = canvas;
@@ -304,6 +316,7 @@ export class BistroScene {
         'models/platformer/arrow.glb',
         'models/food/cutting_board.glb',
         'models/food/cutting_board_japanese.glb',
+        'models/food/cooking_knife_chopping.glb',
         'models/food/frying_pan.glb',
         'models/food/pot_stew.glb',
         'models/food/steamer.glb',
@@ -471,7 +484,6 @@ export class BistroScene {
           this.attachModelAsync(
             entry.itemGroup,
             getItemGlb(st.item),
-            0.36,
             entry.topBaseY,
             0,
             0,
@@ -496,9 +508,25 @@ export class BistroScene {
 
       // Live fire & smoke VFX
       if (st.onFire && Math.random() < 0.08) {
-        this.vfx.spawn('ground_flames', st.x + 0.5, 0.95, st.y + 0.5, 1.35, 0.12, 0.65);
+        this.vfx.spawn(
+          'ground_flames',
+          st.x + 0.5,
+          COUNTER_TOP_Y + 0.08 * TILE_SIZE,
+          st.y + 0.5,
+          getVfxScale('ground_flames', TILE_SIZE),
+          0.12,
+          0.65
+        );
       } else if (st.overheatAlert && Math.random() < 0.06) {
-        this.vfx.spawn('alarm_beacon', st.x + 0.5, 1.55, st.y + 0.5, 0.7, 0.15, 0.5);
+        this.vfx.spawn(
+          'alarm_beacon',
+          st.x + 0.5,
+          COUNTER_TOP_Y + 0.65 * TILE_SIZE,
+          st.y + 0.5,
+          getVfxScale('alarm_beacon', TILE_SIZE),
+          0.15,
+          0.5
+        );
       }
     }
 
@@ -526,7 +554,7 @@ export class BistroScene {
     const itemGroup = new THREE.Group();
     group.add(itemGroup);
     const entryRef = { disposed: false };
-    let topBaseY = 0.85;
+    let topBaseY = COUNTER_TOP_Y;
 
     const addBox = (w: number, h: number, d: number, color: number, y: number, roughness = 0.78, metalness = 0.04) => {
       const mesh = new THREE.Mesh(
@@ -539,115 +567,128 @@ export class BistroScene {
       group.add(mesh);
     };
 
-    const addRim = (y: number, topColor = 0x475569, rimColor = 0x64748b, accentColor?: number) => {
-      addBox(0.98, 0.04, 0.98, rimColor, y, 0.72, 0.05);
-      addBox(0.9, 0.045, 0.9, topColor, y + 0.008, 0.78, 0.02);
+    const addRim = (topY: number, topColor = 0x475569, rimColor = 0x64748b, accentColor?: number) => {
+      addBox(0.98 * TILE_SIZE, 0.04 * TILE_SIZE, 0.98 * TILE_SIZE, rimColor, topY - 0.02 * TILE_SIZE, 0.72, 0.05);
+      addBox(0.9 * TILE_SIZE, 0.04 * TILE_SIZE, 0.9 * TILE_SIZE, topColor, topY - 0.012 * TILE_SIZE, 0.78, 0.02);
       if (accentColor !== undefined) {
-        addBox(0.98, 0.035, 0.08, accentColor, y - 0.05, 0.55, 0.08);
+        addBox(0.98 * TILE_SIZE, 0.035 * TILE_SIZE, 0.08 * TILE_SIZE, accentColor, topY - 0.065 * TILE_SIZE, 0.55, 0.08);
       }
+    };
+
+    const addCounterBase = (bodyColor: number, accentColor?: number, roughness = 0.78, metalness = 0.04) => {
+      const bodyH = COUNTER_TOP_Y - 0.04 * TILE_SIZE;
+      addBox(0.94 * TILE_SIZE, bodyH, 0.94 * TILE_SIZE, bodyColor, bodyH / 2, roughness, metalness);
+      addRim(COUNTER_TOP_Y, 0x475569, 0x64748b, accentColor);
     };
 
     const versusAccent =
       this.snapshot?.mode === 'versus' ? (st.side === 0 ? 0x38bdf8 : 0xa78bfa) : undefined;
 
-    const attach = (relPath: string, targetHeight: number, yOffset: number, xOffset = 0, zOffset = 0) => {
-      this.attachModelAsync(group, relPath, targetHeight, yOffset, xOffset, zOffset, () => entryRef.disposed);
+    const attach = (relPath: string, yOffset: number, xOffset = 0, zOffset = 0) => {
+      this.attachModelAsync(group, relPath, yOffset, xOffset, zOffset, () => entryRef.disposed);
     };
 
     switch (st.type) {
       case 'wall':
-        addBox(0.98, 1.15, 0.98, 0x222c40, 0.575, 0.85, 0.05);
-        addBox(1.0, 0.05, 1.0, 0x334155, 1.15, 0.8, 0.05);
+        addBox(0.98 * TILE_SIZE, WALL_HEIGHT - 0.05 * TILE_SIZE, 0.98 * TILE_SIZE, 0x222c40, (WALL_HEIGHT - 0.05 * TILE_SIZE) / 2, 0.85, 0.05);
+        addBox(1.0 * TILE_SIZE, 0.05 * TILE_SIZE, 1.0 * TILE_SIZE, 0x334155, WALL_HEIGHT - 0.025 * TILE_SIZE, 0.8, 0.05);
         if (versusAccent !== undefined) {
-          addBox(0.99, 0.04, 0.08, versusAccent, 1.1, 0.55, 0.08);
+          addBox(0.99 * TILE_SIZE, 0.04 * TILE_SIZE, 0.08 * TILE_SIZE, versusAccent, WALL_HEIGHT - 0.07 * TILE_SIZE, 0.55, 0.08);
         }
         if (st.decor === 'awning') {
-          attach('models/commercial/detail_awning_wide.glb', 0.55, 1.15);
+          attach('models/commercial/detail_awning_wide.glb', WALL_HEIGHT);
         } else if (st.decor === 'planter') {
-          attach('models/suburban/planter.glb', 0.52, 1.15);
+          attach('models/suburban/planter.glb', WALL_HEIGHT);
         } else if (st.decor === 'parasol_a') {
-          attach('models/commercial/detail_parasol_a.glb', 1.1, 1.15);
+          attach('models/commercial/detail_parasol_a.glb', WALL_HEIGHT);
         }
         break;
       case 'wall_half':
-        addBox(0.96, 0.56, 0.96, 0x334155, 0.28);
-        addRim(0.56, 0x475569, 0x64748b, versusAccent);
-        topBaseY = 0.6;
+        addBox(0.96 * TILE_SIZE, WALL_HALF_TOP_Y - 0.04 * TILE_SIZE, 0.96 * TILE_SIZE, 0x334155, (WALL_HALF_TOP_Y - 0.04 * TILE_SIZE) / 2);
+        addRim(WALL_HALF_TOP_Y, 0x475569, 0x64748b, versusAccent);
+        topBaseY = WALL_HALF_TOP_Y;
         break;
       case 'crate':
-        attach('models/platformer/crate.glb', 0.78, 0);
+        attach('models/platformer/crate.glb', FLOOR_Y);
         if (st.ingredientId) {
-          attach(getItemGlb({ id: 'icon', itemId: st.ingredientId, state: 'raw' }), 0.36, 0.8);
+          attach(getItemGlb({ id: 'icon', itemId: st.ingredientId, state: 'raw' }), COUNTER_TOP_Y);
         }
         break;
       case 'cutting_board':
       case 'cutting_pro':
-        addBox(0.92, 0.76, 0.92, st.type === 'cutting_pro' ? 0x334155 : 0x3b475c, 0.38);
-        addRim(0.76, 0x475569, 0x64748b, st.type === 'cutting_pro' ? 0x38bdf8 : versusAccent);
+        addCounterBase(st.type === 'cutting_pro' ? 0x334155 : 0x3b475c, st.type === 'cutting_pro' ? 0x38bdf8 : versusAccent);
         attach(
           st.type === 'cutting_pro' ? 'models/food/cutting_board_japanese.glb' : 'models/food/cutting_board.glb',
-          0.1,
-          0.79
+          COUNTER_TOP_Y
         );
-        topBaseY = 0.86;
+        attach('models/food/cooking_knife_chopping.glb', BOARD_TOP_Y, 0.22 * TILE_SIZE, -0.18 * TILE_SIZE);
+        topBaseY = BOARD_TOP_Y;
         break;
       case 'stove_pan':
       case 'stove_pot':
       case 'stove_steamer':
       case 'stove_fast': {
-        addBox(0.94, 0.76, 0.94, st.type === 'stove_fast' ? 0x3b475c : 0x334155, 0.38, 0.72, 0.12);
-        addRim(0.76, 0x475569, 0x64748b, st.type === 'stove_fast' ? 0x38bdf8 : versusAccent);
+        addCounterBase(st.type === 'stove_fast' ? 0x3b475c : 0x334155, st.type === 'stove_fast' ? 0x38bdf8 : versusAccent, 0.72, 0.12);
         const app = getStoveAppliance(st);
         const appGlb =
           app === 'pot' ? 'models/food/pot_stew.glb' : app === 'steamer' ? 'models/food/steamer.glb' : 'models/food/frying_pan.glb';
-        attach(appGlb, app === 'pan' ? 0.14 : 0.32, 0.79);
-        topBaseY = app === 'pan' ? 0.87 : 0.91;
+        attach(appGlb, COUNTER_TOP_Y);
+        topBaseY = app === 'pan' ? PAN_INNER_Y : POT_INNER_Y;
         break;
       }
       case 'counter':
-        addBox(0.94, 0.76, 0.94, 0x3b475c, 0.38);
-        addRim(0.76, 0x475569, 0x64748b, versusAccent);
-        topBaseY = 0.8;
+        addCounterBase(0x3b475c, versusAccent);
+        topBaseY = COUNTER_TOP_Y;
         break;
       case 'plate_rack':
-        attach('models/platformer/crate_item.glb', 0.78, 0);
-        attach('models/food/plate.glb', 0.12, 0.8);
-        topBaseY = 0.84;
+        attach('models/platformer/crate_item.glb', FLOOR_Y);
+        attach('models/food/plate.glb', COUNTER_TOP_Y);
+        topBaseY = PLATE_TOP_Y;
         break;
       case 'sink':
-      case 'sink_pressure':
-        addBox(0.94, 0.75, 0.94, st.type === 'sink_pressure' ? 0x334e68 : 0x3b475c, 0.375);
-        addBox(0.96, 0.04, 0.96, 0x64748b, 0.76, 0.7, 0.08);
-        addBox(0.7, 0.07, 0.62, 0x38bdf8, 0.775, 0.25, 0.1);
-        topBaseY = 0.84;
+      case 'sink_pressure': {
+        const bodyH = COUNTER_TOP_Y - 0.04 * TILE_SIZE;
+        addBox(0.94 * TILE_SIZE, bodyH, 0.94 * TILE_SIZE, st.type === 'sink_pressure' ? 0x334e68 : 0x3b475c, bodyH / 2);
+        addBox(0.96 * TILE_SIZE, 0.04 * TILE_SIZE, 0.96 * TILE_SIZE, 0x64748b, COUNTER_TOP_Y - 0.02 * TILE_SIZE, 0.7, 0.08);
+        addBox(0.7 * TILE_SIZE, 0.05 * TILE_SIZE, 0.62 * TILE_SIZE, 0x38bdf8, COUNTER_TOP_Y - 0.015 * TILE_SIZE, 0.25, 0.1);
+        topBaseY = COUNTER_TOP_Y;
         break;
+      }
       case 'trash':
-        attach('models/food/barrel.glb', 0.78, 0);
+        addBox(0.78 * TILE_SIZE, 0.14 * TILE_SIZE, 0.78 * TILE_SIZE, 0x222c40, 0.07 * TILE_SIZE, 0.85, 0.05);
+        attach('models/food/barrel.glb', 0.14 * TILE_SIZE);
+        topBaseY = COUNTER_TOP_Y;
         break;
-      case 'dining_table':
-        attach('models/dungeon/table.glb', 0.74, 0);
-        attach('models/dungeon/chair.glb', 0.7, 0, 0.58, 0);
-        topBaseY = 0.76;
+      case 'dining_table': {
+        const pedH = 0.476 * TILE_SIZE;
+        addBox(0.72 * TILE_SIZE, pedH, 0.5 * TILE_SIZE, 0x283548, pedH / 2, 0.82, 0.05);
+        attach('models/dungeon/table.glb', pedH);
+        attach('models/dungeon/chair.glb', FLOOR_Y, 0, 0.56 * TILE_SIZE);
+        topBaseY = TABLE_TOP_Y;
         break;
+      }
       case 'water_dispenser':
-        attach('models/platformer/crate_item.glb', 0.78, 0);
-        attach('models/food/mug.glb', 0.32, 0.8);
+        attach('models/platformer/crate_item.glb', FLOOR_Y);
+        attach('models/food/mug.glb', COUNTER_TOP_Y);
+        topBaseY = COUNTER_TOP_Y;
         break;
       case 'conveyor': {
-        attach('models/platformer/conveyor_belt.glb', 0.62, 0);
-        // Animated directional arrow indicator (Creative Polish #4)
+        const pedH = 0.517 * TILE_SIZE;
+        addBox(0.94 * TILE_SIZE, pedH, 0.94 * TILE_SIZE, 0x253042, pedH / 2, 0.82, 0.08);
+        attach('models/platformer/conveyor_belt.glb', pedH);
+        // Animated directional arrow indicator
         const arrowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-        const arrowMesh = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.32, 4), arrowMat);
+        const arrowMesh = new THREE.Mesh(new THREE.ConeGeometry(0.14 * TILE_SIZE, 0.28 * TILE_SIZE, 4), arrowMat);
         arrowMesh.rotation.x = Math.PI / 2;
-        arrowMesh.position.set(0, 0.66, 0.1);
+        arrowMesh.position.set(0, CONVEYOR_TOP_Y + 0.02 * TILE_SIZE, 0.1 * TILE_SIZE);
         arrowMesh.name = 'conveyor_arrow';
         group.add(arrowMesh);
-        topBaseY = 0.64;
+        topBaseY = CONVEYOR_TOP_Y;
         break;
       }
       default:
-        addBox(0.9, 0.76, 0.9, 0x3b475c, 0.38);
-        addRim(0.76, 0x475569, 0x64748b);
+        addCounterBase(0x3b475c);
+        topBaseY = COUNTER_TOP_Y;
         break;
     }
 
@@ -663,76 +704,33 @@ export class BistroScene {
     return result;
   }
 
-  private normalizeAndGround(
-    root: THREE.Object3D,
-    bounds: ModelBounds,
-    targetHeight: number,
-    yOffset: number,
-    xOffset = 0,
-    zOffset = 0
-  ): void {
-    const rawH =
-      Number.isFinite(bounds.sizeY) && bounds.sizeY > 0.01
-        ? bounds.sizeY
-        : Math.max(bounds.sizeX, bounds.sizeZ, 1);
-    const scale = THREE.MathUtils.clamp(targetHeight / rawH, 0.15, 4.5);
-    const minY = Number.isFinite(bounds.minY) ? bounds.minY : 0;
-    root.scale.setScalar(scale);
-    root.position.set(xOffset, yOffset - minY * scale, zOffset);
-  }
-
   private attachModelAsync(
     parent: THREE.Group,
     relPath: string,
-    targetHeight: number,
     yOffset: number,
     xOffset = 0,
     zOffset = 0,
-    isCancelled?: () => boolean
+    isCancelled?: () => boolean,
+    ruleOverride?: AssetScaleRule,
+    onApplied?: (result: NormalizedTransformResult) => void
   ): void {
-    if (this.assetLoader.hasCached(relPath)) {
-      const immediate = this.assetLoader.getCachedClone(relPath);
-      if (immediate && !isCancelled?.()) {
-        this.normalizeAndGround(immediate.root, immediate.bounds, targetHeight, yOffset, xOffset, zOffset);
-        parent.add(immediate.root);
-      }
-      return;
-    }
-    void this.assetLoader.load(relPath).then(() => {
+    const applyClone = () => {
       if (isCancelled?.()) return;
       const cloned = this.assetLoader.getCachedClone(relPath);
-      if (cloned) {
-        this.normalizeAndGround(cloned.root, cloned.bounds, targetHeight, yOffset, xOffset, zOffset);
-        parent.add(cloned.root);
-      }
-    });
-  }
+      if (!cloned) return;
+      const rule = ruleOverride ?? resolveAssetScaleRule(relPath);
+      const norm = normalizeAssetTransform(cloned.root, rule, TILE_SIZE, yOffset);
+      cloned.root.position.x += xOffset;
+      cloned.root.position.z += zOffset;
+      parent.add(cloned.root);
+      onApplied?.(norm);
+    };
 
-  private createFallbackPlaceholder(isChef: boolean, isVip: boolean, altColor: boolean): THREE.Group {
-    const g = new THREE.Group();
-    if (isChef) {
-      const body = new THREE.Mesh(this.phChefBodyGeo, altColor ? this.phChefBodyMatAlt : this.phChefBodyMat);
-      body.position.y = 0.29;
-      body.castShadow = true;
-      const head = new THREE.Mesh(this.phChefHeadGeo, this.phChefSkinMat);
-      head.position.y = 0.72;
-      head.castShadow = true;
-      const hat = new THREE.Mesh(this.phChefHatGeo, this.phChefHatMat);
-      hat.position.y = 0.96;
-      hat.castShadow = true;
-      g.add(body, head, hat);
-    } else {
-      const mat = isVip ? this.phPetVipMat : this.phPetMat;
-      const body = new THREE.Mesh(this.phPetBodyGeo, mat);
-      body.position.y = 0.28;
-      body.castShadow = true;
-      const earL = new THREE.Mesh(this.phPetEarGeo, mat);
-      earL.position.set(-0.18, 0.62, 0);
-      const earR = new THREE.Mesh(this.phPetEarGeo, mat);
-      earR.position.set(0.18, 0.62, 0);
-      g.add(body, earL, earR);
+    if (this.assetLoader.hasCached(relPath)) {
+      applyClone();
+      return;
     }
-    return g;
+    void this.assetLoader.load(relPath).then(applyClone);
   }
 
   private syncChefs(chefs: Chef[]): void {
@@ -745,7 +743,7 @@ export class BistroScene {
           this.disposeEntity(ent);
           this.entityGroup.remove(ent.group);
         }
-        ent = this.createDynamicEntity(c.skin, 1.15, c.x, c.y, true, false, c.index === 1);
+        ent = this.createDynamicEntity(c.skin, c.x, c.y, true, false, c.index === 1);
         this.chefEntities.set(c.id, ent);
       }
       ent.targetX = c.x;
@@ -762,10 +760,9 @@ export class BistroScene {
           this.attachModelAsync(
             ent.heldGroup,
             getItemGlb(c.held),
-            0.36,
-            0.72,
-            0,
-            0.42,
+            HAND_OFFSET.y,
+            HAND_OFFSET.x,
+            HAND_OFFSET.z,
             () => targetEnt.disposed || targetEnt.heldKey !== expectedKey
           );
         }
@@ -786,7 +783,7 @@ export class BistroScene {
       alive.add(cu.id);
       let ent = this.customerEntities.get(cu.id);
       if (!ent) {
-        ent = this.createDynamicEntity(cu.petModel, cu.isVip ? 1.08 : 0.88, cu.x, cu.y, false, cu.isVip, false);
+        ent = this.createDynamicEntity(cu.petModel, cu.x, cu.y, false, cu.isVip, false);
         this.customerEntities.set(cu.id, ent);
       }
       ent.targetX = cu.x;
@@ -815,7 +812,7 @@ export class BistroScene {
         const g = new THREE.Group();
         entry = { group: g, disposed: false };
         const ref = entry;
-        this.attachModelAsync(g, getItemGlb(fi.item), 0.36, 0.04, 0, 0, () => ref.disposed);
+        this.attachModelAsync(g, getItemGlb(fi.item), FLOOR_Y + 0.03 * TILE_SIZE, 0, 0, () => ref.disposed);
         this.floorItemMeshes.set(fi.id, entry);
         this.entityGroup.add(g);
       }
@@ -837,13 +834,16 @@ export class BistroScene {
         const g = new THREE.Group();
         entry = { group: g, disposed: false };
         const ref = entry;
-        this.attachModelAsync(g, getItemGlb(th.item), 0.36, 0, 0, 0, () => ref.disposed);
+        this.attachModelAsync(g, getItemGlb(th.item), 0, 0, 0, () => ref.disposed);
         this.thrownMeshes.set(th.id, entry);
         this.entityGroup.add(g);
       }
       const x = th.startX + (th.targetX - th.startX) * th.t;
       const z = th.startY + (th.targetY - th.startY) * th.t;
-      const y = 0.9 + Math.sin(th.t * Math.PI) * th.height;
+      const landStation = this.cachedStationMap.get(tileKey(Math.floor(th.targetX), Math.floor(th.targetY)));
+      const endY = getStationLandingY(landStation, TILE_SIZE);
+      const startY = HAND_OFFSET.y;
+      const y = startY + (endY - startY) * th.t + Math.sin(th.t * Math.PI) * th.height;
       entry.group.position.set(x, y, z);
     }
     for (const [id, entry] of this.thrownMeshes.entries()) {
@@ -857,7 +857,6 @@ export class BistroScene {
 
   private createDynamicEntity(
     modelKey: string,
-    targetHeight: number,
     x: number,
     z: number,
     isChef: boolean,
@@ -880,7 +879,9 @@ export class BistroScene {
       group.add(footRing);
     }
 
-    const placeholder = this.createFallbackPlaceholder(isChef, isVip, altColor);
+    const placeholder = isChef
+      ? buildFallbackChefMesh(altColor, TILE_SIZE)
+      : buildFallbackPetMesh(isVip, TILE_SIZE);
     group.add(placeholder);
 
     const ent: DynamicEntity = {
@@ -898,6 +899,8 @@ export class BistroScene {
       targetZ: z,
       targetRotY: 0,
       walkPhase: 0,
+      entityTopY: (isChef ? 1.14 : isVip ? 1.06 : 0.85) * TILE_SIZE,
+      footprintWidth: (isChef ? 0.56 : isVip ? 0.72 : 0.58) * TILE_SIZE,
       disposed: false,
     };
 
@@ -913,7 +916,14 @@ export class BistroScene {
         group.remove(ent.modelRoot);
         ent.modelRoot = null;
       }
-      this.normalizeAndGround(cloned.root, cloned.bounds, targetHeight, 0, 0, 0);
+      const norm = normalizeAssetTransform(
+        cloned.root,
+        resolveAssetScaleRule(modelKey),
+        TILE_SIZE,
+        FLOOR_Y
+      );
+      ent.entityTopY = norm.maxY;
+      ent.footprintWidth = norm.footprint;
       group.add(cloned.root);
       ent.modelRoot = cloned.root;
 
@@ -965,30 +975,46 @@ export class BistroScene {
   private handleEvents(events: SimEvent[]): void {
     for (const ev of events) {
       switch (ev.type) {
-        case 'chop': this.vfx.spawn('chop_chips', ev.x, 1.05, ev.y, 0.9, 0.3); break;
-        case 'cook_done': this.vfx.spawn('craft_complete', ev.x, 1.15, ev.y, 1.05, 0.35); break;
-        case 'burn': this.vfx.spawn('craft_fail', ev.x, 1.15, ev.y, 1.0, 0.4); break;
+        case 'chop':
+          this.vfx.spawn('chop_chips', ev.x, BOARD_TOP_Y + 0.1 * TILE_SIZE, ev.y, getVfxScale('chop_chips', TILE_SIZE), 0.3);
+          break;
+        case 'cook_done':
+          this.vfx.spawn('craft_complete', ev.x, COUNTER_TOP_Y + 0.25 * TILE_SIZE, ev.y, getVfxScale('craft_complete', TILE_SIZE), 0.35);
+          break;
+        case 'burn':
+          this.vfx.spawn('craft_fail', ev.x, COUNTER_TOP_Y + 0.25 * TILE_SIZE, ev.y, getVfxScale('craft_fail', TILE_SIZE), 0.4);
+          break;
         case 'fire_start':
-        case 'fire_spread': this.vfx.spawn('ground_flames', ev.x, 1.0, ev.y, 1.5, 0.15, 0.9); break;
+        case 'fire_spread':
+          this.vfx.spawn('ground_flames', ev.x, COUNTER_TOP_Y + 0.1 * TILE_SIZE, ev.y, getVfxScale('ground_flames', TILE_SIZE), 0.15, 0.9);
+          break;
         case 'fire_extinguish':
-          this.vfx.spawn('water_splash', ev.x, 1.0, ev.y, 1.15, 0.25);
-          this.vfx.spawn('quench_steam', ev.x, 1.2, ev.y, 1.25, 0.4);
+          this.vfx.spawn('water_splash', ev.x, COUNTER_TOP_Y + 0.1 * TILE_SIZE, ev.y, getVfxScale('water_splash', TILE_SIZE), 0.25);
+          this.vfx.spawn('quench_steam', ev.x, COUNTER_TOP_Y + 0.3 * TILE_SIZE, ev.y, getVfxScale('quench_steam', TILE_SIZE), 0.4);
           break;
         case 'serve':
-          this.vfx.spawn('emote_happy', ev.x, 1.55, ev.y, 0.95, 0.45);
-          this.vfx.spawn('coin_pickup', ev.x, 1.4, ev.y, 0.85, 0.6);
+          this.vfx.spawn('emote_happy', ev.x, TABLE_TOP_Y + 0.72 * TILE_SIZE, ev.y, getVfxScale('emote_happy', TILE_SIZE), 0.45);
+          this.vfx.spawn('coin_pickup', ev.x, TABLE_TOP_Y + 0.56 * TILE_SIZE, ev.y, getVfxScale('coin_pickup', TILE_SIZE), 0.6);
           break;
         case 'combo':
-          this.spawnCoinFountain(ev.x, 1.2, ev.y, 10);
-          this.vfx.spawn('firework_burst', ev.x, 1.8, ev.y, 1.5, 0.2);
+          this.spawnCoinFountain(ev.x, 1.2 * TILE_SIZE, ev.y, 10);
+          this.vfx.spawn('firework_burst', ev.x, 1.8 * TILE_SIZE, ev.y, getVfxScale('firework_burst', TILE_SIZE), 0.2);
           break;
-        case 'dash': this.vfx.spawn('dash_dust', ev.x, 0.25, ev.y, 0.85, 0.1); break;
-        case 'sabotage': this.vfx.spawn('fire_nova', ev.x, 1.1, ev.y, 2.2, 0.1); break;
-        case 'customer_angry': this.vfx.spawn('emote_anger', ev.x, 1.55, ev.y, 0.9, 0.2); break;
-        case 'customer_leave': this.vfx.spawn('emote_alert', ev.x, 1.55, ev.y, 1.0, 0.35); break;
+        case 'dash':
+          this.vfx.spawn('dash_dust', ev.x, 0.22 * TILE_SIZE, ev.y, getVfxScale('dash_dust', TILE_SIZE), 0.1);
+          break;
+        case 'sabotage':
+          this.vfx.spawn('fire_nova', ev.x, COUNTER_TOP_Y + 0.2 * TILE_SIZE, ev.y, getVfxScale('fire_nova', TILE_SIZE), 0.1);
+          break;
+        case 'customer_angry':
+          this.vfx.spawn('emote_anger', ev.x, 1.4 * TILE_SIZE, ev.y, getVfxScale('emote_anger', TILE_SIZE), 0.2);
+          break;
+        case 'customer_leave':
+          this.vfx.spawn('emote_alert', ev.x, 1.4 * TILE_SIZE, ev.y, getVfxScale('emote_alert', TILE_SIZE), 0.35);
+          break;
         case 'victory':
-          this.vfx.spawn('holy_nova', ev.x, 1.5, ev.y, 3.0, 0.1);
-          this.spawnCoinFountain(ev.x, 1.8, ev.y, 18);
+          this.vfx.spawn('holy_nova', ev.x, 1.5 * TILE_SIZE, ev.y, getVfxScale('holy_nova', TILE_SIZE), 0.1);
+          this.spawnCoinFountain(ev.x, 1.8 * TILE_SIZE, ev.y, 18);
           break;
         default: break;
       }
@@ -1025,6 +1051,7 @@ export class BistroScene {
       this.fpsTimer += dt;
       if (this.fpsTimer >= 2.0) {
         const fps = this.fpsSamples / this.fpsTimer;
+        this.currentFps = Math.round(fps);
         if (fps < 42 && this.qualityLevel === 'high') {
           this.qualityLevel = 'low';
           this.renderer.setPixelRatio(1);
@@ -1079,8 +1106,9 @@ export class BistroScene {
           }
 
           if (shadowIdx < MAX_BLOB_SHADOWS) {
+            const r = THREE.MathUtils.clamp(ent.footprintWidth * 0.42, 0.28 * TILE_SIZE, 0.52 * TILE_SIZE);
             this.shadowPos.set(ent.group.position.x, 0.015, ent.group.position.z);
-            this.shadowScale.set(0.42, 1, 0.42);
+            this.shadowScale.set(r, 1, r);
             this.shadowMat.compose(this.shadowPos, this.shadowQuat, this.shadowScale);
             this.shadowMesh.setMatrixAt(shadowIdx++, this.shadowMat);
           }
@@ -1089,7 +1117,11 @@ export class BistroScene {
         for (const cu of this.snapshot.customers) {
           const ent = this.customerEntities.get(cu.id);
           if (!ent) continue;
-          ent.group.position.x += (ent.targetX - ent.group.position.x) * lerpFactor;
+          const urgentShake =
+            cu.state === 'seated' && cu.patience < 15
+              ? Math.sin(this.animTime * 28) * 0.025
+              : 0;
+          ent.group.position.x += (ent.targetX + urgentShake - ent.group.position.x) * lerpFactor;
           ent.group.position.z += (ent.targetZ - ent.group.position.z) * lerpFactor;
           ent.group.rotation.y = this.lerpAngle(ent.group.rotation.y, ent.targetRotY, lerpFactor);
           if (ent.mixer) ent.mixer.update(dt);
@@ -1100,8 +1132,9 @@ export class BistroScene {
             this.setEntityAnim(ent, 'idle');
           }
           if (shadowIdx < MAX_BLOB_SHADOWS) {
+            const r = THREE.MathUtils.clamp(ent.footprintWidth * 0.42, 0.28 * TILE_SIZE, 0.52 * TILE_SIZE);
             this.shadowPos.set(ent.group.position.x, 0.015, ent.group.position.z);
-            this.shadowScale.set(cu.isVip ? 0.5 : 0.38, 1, cu.isVip ? 0.5 : 0.38);
+            this.shadowScale.set(r, 1, r);
             this.shadowMat.compose(this.shadowPos, this.shadowQuat, this.shadowScale);
             this.shadowMesh.setMatrixAt(shadowIdx++, this.shadowMat);
           }
@@ -1144,17 +1177,19 @@ export class BistroScene {
                 landStation.type === 'sink_pressure' ||
                 landStation.type === 'trash');
             const previewColor = hitsTeammate || locksCustomerTable ? 0xfde047 : locksStation ? 0x2dd4bf : 0x38bdf8;
+            const startY = HAND_OFFSET.y;
+            const endY = getStationLandingY(landStation, TILE_SIZE);
             this.catchRingMat.color.setHex(previewColor);
             this.arcDotMat.color.setHex(previewColor);
             this.catchRing.visible = true;
-            this.catchRing.position.set(tx, 0.06, tz);
+            this.catchRing.position.set(tx, endY + 0.03 * TILE_SIZE, tz);
             for (let i = 0; i < ARC_DOTS; i++) {
               const t = (i + 1) / (ARC_DOTS + 1);
               const dot = this.arcDots[i];
               dot.visible = true;
               dot.position.set(
                 activeChef.x + (tx - activeChef.x) * t,
-                0.85 + Math.sin(t * Math.PI) * 1.25,
+                startY + (endY - startY) * t + Math.sin(t * Math.PI) * 1.25 * TILE_SIZE,
                 activeChef.y + (tz - activeChef.y) * t
               );
             }
@@ -1218,10 +1253,14 @@ export class BistroScene {
         const out: ProjectedBubble[] = [];
         for (const cu of this.snapshot.customers) {
           if (cu.state !== 'seated') continue;
-          this.tmpVec2.set(cu.x, 1.9, cu.y).project(this.camera);
+          const ent = this.customerEntities.get(cu.id);
+          const bubbleY = (ent?.entityTopY ?? (cu.isVip ? 1.06 : 0.85) * TILE_SIZE) + 0.34 * TILE_SIZE;
+          this.tmpVec2.set(cu.x, bubbleY, cu.y).project(this.camera);
           const sx = (this.tmpVec2.x * 0.5 + 0.5) * w;
           const sy = (-this.tmpVec2.y * 0.5 + 0.5) * h;
           const dish = DISHES[cu.orderDishId];
+          const maxPatience = Math.max(1, cu.maxPatience);
+          const patienceRemaining = Math.max(0, cu.patience);
           out.push({
             id: cu.id,
             screenX: sx,
@@ -1229,7 +1268,9 @@ export class BistroScene {
             dishId: cu.orderDishId,
             label: dish?.label ?? cu.orderDishId,
             ingredients: (dish?.ingredients ?? []).map((id) => getItemLabel(id)),
-            patienceRatio: Math.max(0, Math.min(1, cu.patience / Math.max(1, cu.maxPatience))),
+            patienceRatio: Math.max(0, Math.min(1, patienceRemaining / maxPatience)),
+            patienceRemaining,
+            maxPatience,
             isVip: cu.isVip,
           });
         }
@@ -1271,7 +1312,9 @@ export class BistroScene {
             }
 
             if (!kind) continue;
-            this.tmpVec2.set(st.x + 0.5, 1.48, st.y + 0.5).project(this.camera);
+            const entry = this.stationMeshes.get(st.id);
+            const overlayY = (entry?.topBaseY ?? COUNTER_TOP_Y) + 0.48 * TILE_SIZE;
+            this.tmpVec2.set(st.x + 0.5, overlayY, st.y + 0.5).project(this.camera);
             overlays.push({
               id: st.id,
               screenX: (this.tmpVec2.x * 0.5 + 0.5) * w,
@@ -1324,6 +1367,21 @@ export class BistroScene {
     this.vfx.clearAll();
   }
 
+  public getDebugStats(): {
+    fps: number;
+    qualityLevel: 'high' | 'low';
+    tileSize: number;
+    heights: Record<string, number>;
+  } {
+    const heights = this.assetLoader.getLoadedScaleSummary();
+    return {
+      fps: this.currentFps,
+      qualityLevel: this.qualityLevel,
+      tileSize: TILE_SIZE,
+      heights,
+    };
+  }
+
   public dispose(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -1352,17 +1410,6 @@ export class BistroScene {
     this.arrowGeo.dispose();
     this.coinGeo.dispose();
     this.coinMat.dispose();
-    this.phChefBodyGeo.dispose();
-    this.phChefHeadGeo.dispose();
-    this.phChefHatGeo.dispose();
-    this.phChefBodyMat.dispose();
-    this.phChefBodyMatAlt.dispose();
-    this.phChefSkinMat.dispose();
-    this.phChefHatMat.dispose();
-    this.phPetBodyGeo.dispose();
-    this.phPetEarGeo.dispose();
-    this.phPetMat.dispose();
-    this.phPetVipMat.dispose();
     this.envRT.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();
