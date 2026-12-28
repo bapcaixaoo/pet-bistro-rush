@@ -1,4 +1,4 @@
-import type { Difficulty, GameMode } from '@pet-bistro/shared';
+import type { Difficulty, GameMode, SimOptions } from '@pet-bistro/shared';
 import { KitchenRoom } from './KitchenRoom.js';
 
 export const MAX_ROOMS = 50;
@@ -11,13 +11,18 @@ export class RoomManager {
   public rooms = new Map<string, KitchenRoom>();
   private gcInterval: ReturnType<typeof setInterval> | null = null;
 
-  public getOrCreate(roomId: string, mode: GameMode = 'coop', difficulty: Difficulty = 'normal'): KitchenRoom | null {
+  public getOrCreate(
+    roomId: string,
+    mode: GameMode = 'coop',
+    difficulty: Difficulty = 'easy',
+    options?: SimOptions
+  ): KitchenRoom | null {
     const cleanId = roomId.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16) || 'BISTRO1';
     const existing = this.rooms.get(cleanId);
     if (existing) return existing;
     if (this.rooms.size >= MAX_ROOMS) return null;
 
-    const room = new KitchenRoom(cleanId, mode, difficulty);
+    const room = new KitchenRoom(cleanId, mode, difficulty, options);
     this.rooms.set(cleanId, room);
     this.ensureGcRunning();
     return room;

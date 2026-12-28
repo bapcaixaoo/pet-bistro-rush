@@ -7,6 +7,7 @@ import {
   type GameMode,
   type ServerMsg,
   type SideId,
+  type SimOptions,
 } from '@pet-bistro/shared';
 
 export interface PlayerSession {
@@ -32,9 +33,14 @@ export class KitchenRoom {
   private simInterval: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
 
-  constructor(id: string, mode: GameMode = 'coop', difficulty: Difficulty = 'normal') {
+  constructor(
+    id: string,
+    mode: GameMode = 'coop',
+    difficulty: Difficulty = 'easy',
+    options?: SimOptions
+  ) {
     this.id = id;
-    this.sim = new KitchenSim(mode, difficulty);
+    this.sim = new KitchenSim(mode, difficulty, Math.random, options);
   }
 
   public hasActiveTimer(): boolean {
@@ -87,6 +93,9 @@ export class KitchenRoom {
     this.sessions.set(token, session);
     const chef = this.sim.chefs[chefIndex];
     if (chef) chef.connected = true;
+    if (this.sim.mode === 'tutorial' && this.sessions.size >= 2) {
+      this.sim.setTutorialCoop(true);
+    }
     return session;
   }
 
@@ -113,13 +122,44 @@ export class KitchenRoom {
         break;
       case 'set_mode':
         if (this.sim.phase === 'lobby') {
-          this.sim.initMatch(msg.mode, msg.difficulty);
+          this.sim.initMatch(msg.mode, msg.difficulty, {
+            noFailMode: msg.noFailMode,
+            lightSabotage: msg.lightSabotage,
+            tutorialCoop: msg.tutorialCoop,
+          });
           // Re-sync side assignments after mode change
           for (const s of this.sessions.values()) {
             s.side = this.sim.mode === 'versus' && s.chefIndex === 1 ? 1 : 0;
           }
           this.broadcastSnapshot();
         }
+        break;
+      case 'set_options':
+        this.sim.setOptions({ noFailMode: msg.noFailMode, lightSabotage: msg.lightSabotage });
+        this.broadcastSnapshot();
+        break;
+      case 'finish_early':
+        this.sim.finishDayEarly();
+        if (this.sim.phase !== 'day') this.stopSimLoop();
+        this.broadcastSnapshot();
+        break;
+      case 'tutorial_skip_step':
+        this.sim.tutorialSkipStep();
+        if (this.sim.phase === 'day') this.startSimLoop();
+        else this.stopSimLoop();
+        this.broadcastSnapshot();
+        break;
+      case 'tutorial_reset_step':
+        this.sim.tutorialResetCurrentStep();
+        if (this.sim.phase === 'day') this.startSimLoop();
+        else this.stopSimLoop();
+        this.broadcastSnapshot();
+        break;
+      case 'tutorial_skip_all':
+        this.cleanupMatch();
+        this.sim.tutorialSkipAll(msg.nextMode, msg.nextDifficulty);
+        if (this.sim.startDay().valid) this.startSimLoop();
+        this.broadcastSnapshot();
         break;
       case 'set_skin':
         this.sim.setChefSkin(session.chefIndex, msg.skin);
@@ -168,6 +208,7 @@ export class KitchenRoom {
         break;
       case 'night_buy':
         this.sim.buyAndPlaceBlueprint(msg.side, msg.offerId, msg.x, msg.y, msg.dir);
+        if (this.sim.mode === 'tutorial' && this.sim.phase === 'day') this.startSimLoop();
         this.broadcastSnapshot();
         break;
       case 'night_move':
@@ -176,6 +217,7 @@ export class KitchenRoom {
         break;
       case 'night_rotate':
         this.sim.rotateStationAt(msg.side, msg.x, msg.y);
+        if (this.sim.mode === 'tutorial' && this.sim.phase === 'day') this.startSimLoop();
         this.broadcastSnapshot();
         break;
       case 'night_sell':

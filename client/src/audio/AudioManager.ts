@@ -193,6 +193,14 @@ export class AudioManager {
         case 'day_end':
           this.play('vo', 'time_over', 0.6, 0);
           break;
+        case 'tutorial_step_done':
+        case 'early_finish_ready':
+          this.play('sfx', 'confirmation_002', 0.55, 0);
+          break;
+        case 'tutorial_complete':
+          this.play('sfx', 'zd_victory_fanfare', 0.65, 0);
+          this.play('vo', 'congratulations', 0.6, 0);
+          break;
         case 'victory':
           this.play('sfx', 'zd_victory_fanfare', 0.65, 0);
           this.play('vo', 'congratulations', 0.65, 0);

@@ -1,11 +1,12 @@
 import {
   buildStationMap,
-  canThrowOver,
   createCoopLayout,
+  createTutorialLayout,
   createVersusLayout,
   DIR_DELTA,
   findBestInteractStation,
   getCustomerDoor,
+  getInteractRange,
   getSpawnPosition,
   getStoveAppliance,
   isStoveType,
@@ -27,12 +28,17 @@ import {
   tryAssembleOnContainer,
 } from './recipes.js';
 import { rollShopOffers, SHOP_BLUEPRINTS, SHOP_REROLL_COST, getSellValue } from './stations.js';
+import {
+  computeThrowTarget,
+  isThrowableItem,
+  THROW_CONE_DEG_EASY,
+  THROW_CONE_DEG_NORMAL,
+} from './throw.js';
+import { TutorialController } from './tutorial.js';
 import type {
-  ApplianceType,
   Chef,
   ChefStats,
   Customer,
-  DaySummary,
   Difficulty,
   Direction,
   FloorItem,
@@ -45,6 +51,7 @@ import type {
   SabotageType,
   SideId,
   SimEvent,
+  SimOptions,
   SimSnapshot,
   Station,
   StationType,
@@ -140,11 +147,70 @@ function emptyStats(): ChefStats {
   };
 }
 
+export function getShiftDurationSec(
+  day: number,
+  difficulty: Difficulty = 'easy',
+  isSolo = false
+): number {
+  const safeDay = Math.max(1, day);
+  let base: number;
+  if (difficulty === 'easy') {
+    if (safeDay <= 2) base = 120;
+    else if (safeDay <= 5) base = 150;
+    else if (safeDay <= 9) base = 180;
+    else if (safeDay <= 12) base = 210;
+    else if (safeDay <= 15) base = 240;
+    else base = Math.min(300, 240 + Math.floor((safeDay - 15) / 3) * 15);
+    return isSolo ? Math.min(300, base + 15) : base;
+  }
+  if (safeDay <= 2) base = 90;
+  else if (safeDay <= 5) base = 110;
+  else if (safeDay <= 9) base = 135;
+  else if (safeDay <= 12) base = 160;
+  else if (safeDay <= 15) base = 180;
+  else base = Math.min(210, 180 + Math.floor((safeDay - 15) / 3) * 10);
+  return isSolo ? Math.min(210, base + 15) : base;
+}
+
 export function getDayDuration(day: number): number {
-  if (day <= 3) return 75;
-  if (day <= 8) return 80;
-  if (day <= 12) return 85;
-  return 90;
+  return getShiftDurationSec(day, 'normal', false);
+}
+
+export function getPlannedCustomerQuota(
+  day: number,
+  difficulty: Difficulty,
+  mode: GameMode
+): number {
+  const safeDay = Math.max(1, day);
+  const easyTable = [5, 5, 7, 7, 7, 9, 9, 9, 9, 11, 11, 11, 13, 13, 13];
+  const normalTable = [6, 6, 8, 8, 8, 11, 11, 11, 11, 14, 14, 14, 16, 16, 16];
+  const table = difficulty === 'easy' ? easyTable : normalTable;
+  const base =
+    safeDay <= 15
+      ? table[safeDay - 1]
+      : Math.min(difficulty === 'easy' ? 18 : 22, table[14] + Math.floor((safeDay - 15) / 2));
+  if (mode === 'solo') {
+    return Math.max(difficulty === 'easy' ? 3 : 4, Math.round(base * 0.75));
+  }
+  return base;
+}
+
+export function getMaxConcurrentTables(
+  day: number,
+  difficulty: Difficulty,
+  mode: GameMode,
+  totalTables: number
+): number {
+  if (difficulty === 'easy') {
+    let cap: number;
+    if (day <= 3) cap = 2;
+    else if (day <= 9) cap = 3;
+    else cap = 4;
+    if (mode === 'solo') cap = Math.min(cap, Math.max(1, totalTables - 1));
+    return Math.min(totalTables, cap);
+  }
+  const baseMax = mode === 'solo' ? Math.max(1, totalTables - 1) : 6;
+  return day === 1 ? Math.min(2, baseMax) : baseMax;
 }
 
 export function getComboMultiplier(combo: number): number {
@@ -161,9 +227,14 @@ export class KitchenSim {
   public phase: GamePhase = 'lobby';
   public day = 1;
   public endless = false;
-  public dayDuration = 75;
-  public dayTimeRemaining = 75;
+  public dayDuration = 120;
+  public dayTimeRemaining = 120;
   public overtimeTimer = 0;
+  public noFailMode = false;
+  public lightSabotage = false;
+  public canFinishEarly = false;
+  public earlyFinishTimer = 0;
+  public tutorialCtrl: TutorialController | null = null;
   public width = 12;
   public height = 8;
   public unlockedMenus: MenuId[] = ['burger'];
@@ -187,27 +258,37 @@ export class KitchenSim {
   private rng: () => number;
   private inputs: Map<number, ChefInputState> = new Map();
   private cardPickDone = false;
+  private workedStationIds = new Set<string>();
+  private tutorialCoop = false;
 
   constructor(
     mode: GameMode = 'coop',
-    difficulty: Difficulty = 'normal',
-    rng: () => number = Math.random
+    difficulty: Difficulty = 'easy',
+    rng: () => number = Math.random,
+    options?: SimOptions
   ) {
     this.mode = mode;
     this.difficulty = difficulty;
     this.rng = rng;
-    this.initMatch(mode, difficulty);
+    this.initMatch(mode, difficulty, options);
   }
 
   private genId(prefix: string): string {
     return `${prefix}_${this.nextId++}`;
   }
 
-  public initMatch(mode: GameMode = this.mode, difficulty: Difficulty = this.difficulty): void {
+  public initMatch(
+    mode: GameMode = this.mode,
+    difficulty: Difficulty = this.difficulty,
+    options?: SimOptions
+  ): void {
     this.mode = mode;
     this.difficulty = difficulty;
+    this.noFailMode = Boolean(options?.noFailMode ?? this.noFailMode);
+    this.lightSabotage = Boolean(options?.lightSabotage ?? this.lightSabotage);
+    this.tutorialCoop = Boolean(options?.tutorialCoop ?? false);
     this.tick = 0;
-    this.day = 1;
+    this.day = mode === 'tutorial' ? 0 : 1;
     this.endless = false;
     this.phase = 'lobby';
     this.unlockedMenus = ['burger'];
@@ -222,14 +303,35 @@ export class KitchenSim {
     this.events = [];
     this.inputs.clear();
     this.cardPickDone = false;
+    this.canFinishEarly = false;
+    this.earlyFinishTimer = 0;
+    this.workedStationIds.clear();
 
-    const layout = mode === 'versus' ? createVersusLayout() : createCoopLayout();
+    const layout =
+      mode === 'versus'
+        ? createVersusLayout()
+        : mode === 'tutorial'
+        ? createTutorialLayout()
+        : createCoopLayout();
     this.width = layout.width;
     this.height = layout.height;
     this.stations = layout.stations;
     this.stationMap = buildStationMap(this.stations);
 
-    const maxHearts = mode === 'versus' ? 4 : difficulty === 'challenge' ? 2 : 5;
+    this.tutorialCtrl = mode === 'tutorial' ? new TutorialController(this.tutorialCoop) : null;
+
+    const maxHearts =
+      mode === 'tutorial'
+        ? 8
+        : mode === 'versus'
+        ? difficulty === 'easy'
+          ? 8
+          : 4
+        : difficulty === 'easy'
+        ? 8
+        : difficulty === 'challenge'
+        ? 2
+        : 3;
     const sideCount = mode === 'versus' ? 2 : 1;
     this.sides = [];
     for (let s = 0; s < sideCount; s++) {
@@ -248,6 +350,8 @@ export class KitchenSim {
         dishesBurnt: 0,
         firesExtinguished: 0,
         customersLost: 0,
+        customersSpawnedToday: 0,
+        customersQuotaToday: mode === 'tutorial' ? 0 : getPlannedCustomerQuota(this.day, difficulty, mode),
         overheatTimer: 0,
         rushHourTimer: 0,
         readyForDay: false,
@@ -276,10 +380,42 @@ export class KitchenSim {
       this.chefs.push(this.makeChef(1, 0, sp1.x, sp1.y, CHEF_SKINS[1]));
     }
 
-    this.dayDuration = getDayDuration(this.day);
+    this.dayDuration = mode === 'tutorial' ? 0 : getShiftDurationSec(this.day, this.difficulty, this.mode === 'solo');
     this.dayTimeRemaining = this.dayDuration;
     this.overtimeTimer = 0;
-    this.spawnTimers = this.day === 1 ? [3.0, 3.0] : [2.2, 2.2];
+    this.spawnTimers = this.day <= 1 ? [3.0, 3.0] : [2.2, 2.2];
+  }
+
+  public setOptions(opts: Pick<SimOptions, 'noFailMode' | 'lightSabotage'>): void {
+    if (opts.noFailMode !== undefined) this.noFailMode = Boolean(opts.noFailMode);
+    if (opts.lightSabotage !== undefined) this.lightSabotage = Boolean(opts.lightSabotage);
+  }
+
+  public setTutorialCoop(isCoop: boolean): void {
+    this.tutorialCoop = isCoop;
+    if (this.tutorialCtrl) {
+      this.tutorialCtrl.setCoop(isCoop, this);
+    }
+  }
+
+  public tutorialSkipStep(): void {
+    if (this.mode !== 'tutorial' || !this.tutorialCtrl) return;
+    this.tutorialCtrl.skipStep(this);
+  }
+
+  public tutorialResetCurrentStep(): void {
+    if (this.mode !== 'tutorial' || !this.tutorialCtrl) return;
+    this.tutorialCtrl.resetCurrentStep(this);
+  }
+
+  public tutorialSkipAll(nextMode?: GameMode, nextDifficulty?: Difficulty): void {
+    const targetMode = nextMode && nextMode !== 'tutorial' ? nextMode : 'solo';
+    const targetDiff = nextDifficulty ?? this.difficulty;
+    this.tutorialCtrl = null;
+    this.initMatch(targetMode, targetDiff, {
+      noFailMode: this.noFailMode,
+      lightSabotage: this.lightSabotage,
+    });
   }
 
   private makeChef(index: number, side: SideId, x: number, y: number, skin: string): Chef {
@@ -332,11 +468,66 @@ export class KitchenSim {
   }
 
   public swapSoloChef(): void {
-    if (this.mode !== 'solo') return;
+    if (this.mode !== 'solo' && this.mode !== 'tutorial') return;
+    if (this.mode === 'tutorial' && this.tutorialCoop) return;
     this.activeSoloChefIndex = this.activeSoloChefIndex === 0 ? 1 : 0;
+    if (this.mode === 'tutorial' && this.tutorialCtrl) {
+      this.tutorialCtrl.evaluate(this, this.events, 0);
+    }
   }
 
   public startDay(): LayoutValidationResult {
+    if (this.mode === 'tutorial') {
+      this.validationError = null;
+      this.phase = 'day';
+      this.dayDuration = 0;
+      this.dayTimeRemaining = 0;
+      this.overtimeTimer = 0;
+      this.canFinishEarly = false;
+      this.earlyFinishTimer = 0;
+      this.customers = [];
+      this.thrownItems = [];
+      this.floorItems = [];
+      for (const st of this.stations) {
+        st.onFire = false;
+        st.fireTimer = 0;
+        st.spreadTimer = 0;
+        st.burnProgress = 0;
+        st.progress = 0;
+        st.autoWork = false;
+        st.seatOccupiedBy = null;
+        st.overheatAlert = false;
+        st.item = null;
+        if (st.type === 'plate_rack') {
+          st.dirtyStack = 0;
+          st.cleanStack = 6;
+        }
+        if (st.type === 'sink' || st.type === 'sink_pressure') st.dirtyStack = 0;
+      }
+      if (this.sides[0]) {
+        this.sides[0].dishPoolTotal = 6;
+        this.sides[0].cleanDishesInRack = 6;
+        this.sides[0].dirtyDishesWaiting = 0;
+        this.sides[0].hearts = 8;
+        this.sides[0].maxHearts = 8;
+      }
+      for (const chef of this.chefs) {
+        const sp = getSpawnPosition(this.stations, chef.side, chef.index);
+        chef.x = sp.x;
+        chef.y = sp.y;
+        chef.vx = 0;
+        chef.vy = 0;
+        chef.held = null;
+        chef.dashTimer = 0;
+        chef.dashCooldown = 0;
+        chef.isWorking = false;
+        chef.workType = 'none';
+      }
+      if (this.tutorialCtrl) this.tutorialCtrl.onStepEnter(this);
+      this.events.push({ type: 'day_start', side: 0, x: this.width / 2, y: this.height / 2, value: 0 });
+      return { valid: true, blockedTiles: [], reasons: [] };
+    }
+
     const validation = validateKitchenLayout(this.stations, this.unlockedMenus, this.sides.length);
     if (!validation.valid) {
       this.validationError = validation;
@@ -352,9 +543,11 @@ export class KitchenSim {
 
     this.validationError = null;
     this.phase = 'day';
-    this.dayDuration = getDayDuration(this.day);
+    this.dayDuration = getShiftDurationSec(this.day, this.difficulty, this.mode === 'solo');
     this.dayTimeRemaining = this.dayDuration;
     this.overtimeTimer = 0;
+    this.canFinishEarly = false;
+    this.earlyFinishTimer = 0;
     this.customers = [];
     this.thrownItems = [];
     this.floorItems = [];
@@ -367,6 +560,7 @@ export class KitchenSim {
       st.spreadTimer = 0;
       st.burnProgress = 0;
       st.progress = 0;
+      st.autoWork = false;
       st.seatOccupiedBy = null;
       st.overheatAlert = false;
       if (st.type === 'plate_rack') {
@@ -386,6 +580,8 @@ export class KitchenSim {
       sideState.dishPoolTotal = basePool;
       sideState.cleanDishesInRack = basePool;
       sideState.dirtyDishesWaiting = 0;
+      sideState.customersSpawnedToday = 0;
+      sideState.customersQuotaToday = getPlannedCustomerQuota(this.day, this.difficulty, this.mode);
       sideState.overheatTimer = 0;
       sideState.sabotage.overheatTimer = 0;
       sideState.rushHourTimer = this.hasModifier('rush_hour') ? 25 : 0;
@@ -420,15 +616,19 @@ export class KitchenSim {
   }
 
   public getShopPriceMultiplier(): number {
-    return this.hasModifier('heart_blessing') ? 1.15 : 1.0;
+    let mult = this.hasModifier('heart_blessing') ? 1.15 : 1.0;
+    if (this.difficulty === 'easy') mult *= 0.8;
+    return mult;
   }
 
   public getTipBonusMultiplier(): number {
     let mult = 1.0;
+    if (this.difficulty === 'easy') mult += 0.4;
     if (this.difficulty === 'challenge' && this.mode !== 'versus') mult += 0.25;
     if (this.hasModifier('menu_sushi')) mult += 0.2;
     if (this.hasModifier('menu_fastfood')) mult += 0.25;
     if (this.hasModifier('menu_dessert')) mult += 0.15;
+    if (this.hasModifier('easy_tip_boost')) mult += 0.4;
     return mult;
   }
 
@@ -445,12 +645,17 @@ export class KitchenSim {
     }
     this.tick++;
     this.events = [];
+    this.workedStationIds.clear();
 
-    // 1. Update day clock
-    if (this.dayTimeRemaining > 0) {
-      this.dayTimeRemaining = Math.max(0, this.dayTimeRemaining - dt);
-    } else {
-      this.overtimeTimer += dt;
+    const isTutorial = this.mode === 'tutorial';
+
+    // 1. Update day clock (frozen in tutorial mode)
+    if (!isTutorial) {
+      if (this.dayTimeRemaining > 0) {
+        this.dayTimeRemaining = Math.max(0, this.dayTimeRemaining - dt);
+      } else {
+        this.overtimeTimer += dt;
+      }
     }
 
     // 2. Side timers (overheat sabotage, rush hour)
@@ -459,7 +664,7 @@ export class KitchenSim {
         sideState.sabotage.overheatTimer = Math.max(0, sideState.sabotage.overheatTimer - dt);
         sideState.overheatTimer = sideState.sabotage.overheatTimer;
       }
-      if (sideState.rushHourTimer > 0 && this.dayTimeRemaining < this.dayDuration - 18) {
+      if (!isTutorial && sideState.rushHourTimer > 0 && this.dayTimeRemaining < this.dayDuration - 18) {
         sideState.rushHourTimer = Math.max(0, sideState.rushHourTimer - dt);
       }
     }
@@ -472,7 +677,7 @@ export class KitchenSim {
     // 4. Update thrown items (parabolic arcs)
     this.updateThrownItems(dt);
 
-    // 5. Update stations (cooking, burning, fire spread, water dispenser refill, ice cream melt)
+    // 5. Update stations (cooking, burning, fire spread, autoWork chop/wash, water dispenser refill)
     this.updateStations(dt);
 
     // 6. Step conveyors safely
@@ -489,8 +694,12 @@ export class KitchenSim {
       inp.dashPressed = false;
     }
 
-    // 9. Check lose / day end conditions
-    this.checkEndConditions();
+    // 9. Tutorial evaluation OR normal lose/early-finish/end-of-shift conditions
+    if (isTutorial && this.tutorialCtrl) {
+      this.tutorialCtrl.evaluate(this, this.events, dt);
+    } else {
+      this.checkEndConditions(dt);
+    }
 
     return this.events;
   }
@@ -505,7 +714,10 @@ export class KitchenSim {
       dashPressed: false,
     };
 
-    const isInactiveSolo = this.mode === 'solo' && chef.index !== this.activeSoloChefIndex;
+    const isInactiveSolo =
+      (this.mode === 'solo' || (this.mode === 'tutorial' && !this.tutorialCoop)) &&
+      chef.index !== this.activeSoloChefIndex;
+    const interactRange = getInteractRange(this.difficulty, this.mode);
 
     // Cooldowns
     if (chef.dashTimer > 0) chef.dashTimer = Math.max(0, chef.dashTimer - dt);
@@ -527,12 +739,13 @@ export class KitchenSim {
     }
 
     if (isInactiveSolo) {
-      // Inactive Solo chef stays in place and auto-assists chopping/washing at 90% speed
+      // Inactive Solo chef stays in place and auto-assists chopping/washing
       chef.vx = 0;
       chef.vy = 0;
-      const target = findBestInteractStation(chef, this.stationMap, 1.75);
+      const target = findBestInteractStation(chef, this.stationMap, interactRange);
       if (target) {
-        this.tryContinuousWork(chef, target, dt, 0.9);
+        const assistMult = this.difficulty === 'easy' || this.mode === 'tutorial' ? 1.0 : 0.9;
+        this.tryContinuousWork(chef, target, dt, assistMult);
         if (chef.isWorking) chef.assistActive = true;
       }
       return;
@@ -547,7 +760,8 @@ export class KitchenSim {
 
     // Movement
     const iceSlick = this.hasModifier('ice_slick');
-    const baseSpeed = (iceSlick ? 4.8 : 4.35) * (chef.dashTimer > 0 ? 2.25 : 1.0);
+    const speedCardMult = this.hasModifier('easy_fast_chef') ? 1.2 : 1.0;
+    const baseSpeed = (iceSlick ? 4.8 : 4.35) * speedCardMult * (chef.dashTimer > 0 ? 2.25 : 1.0);
     const len = Math.hypot(inp.mx, inp.my);
     const nx = len > 0.01 ? inp.mx / Math.max(1, len) : 0;
     const ny = len > 0.01 ? inp.my / Math.max(1, len) : 0;
@@ -573,7 +787,10 @@ export class KitchenSim {
       0.28,
       this.width,
       this.height,
-      this.stationMap
+      this.stationMap,
+      nx,
+      ny,
+      true
     );
     chef.x = resolved.x;
     chef.y = resolved.y;
@@ -584,7 +801,7 @@ export class KitchenSim {
     }
 
     // Interact press (E / Space)
-    const station = findBestInteractStation(chef, this.stationMap, 1.75);
+    const station = findBestInteractStation(chef, this.stationMap, interactRange);
     if (inp.interactPressed) {
       if (station) {
         this.handleInteractPress(chef, station);
@@ -601,37 +818,17 @@ export class KitchenSim {
 
   private tryThrowItem(chef: Chef): void {
     const item = chef.held;
-    if (!item) return;
-    // Do not throw plates/bowls/pots/hot soup for clarity (design.md 2.3)
-    if (
-      item.container === 'plate' ||
-      item.container === 'bowl' ||
-      item.container === 'pot' ||
-      item.container === 'pan' ||
-      item.container === 'steamer' ||
-      item.itemId === 'plate_clean' ||
-      item.itemId === 'plate_dirty' ||
-      item.itemId === 'bowl_clean'
-    ) {
-      return;
-    }
+    if (!item || !isThrowableItem(item)) return;
 
-    const { dx, dy } = DIR_DELTA[chef.dir];
-    const maxDist = 3.5;
-    let tx = chef.x;
-    let ty = chef.y;
-
-    // Ray-step along throw direction, allow over wall_half/counters, stop before solid full walls
-    for (let step = 0.5; step <= maxDist; step += 0.25) {
-      const px = chef.x + dx * step;
-      const py = chef.y + dy * step;
-      const st = this.stationMap.get(tileKey(Math.floor(px), Math.floor(py)));
-      if (!st || !canThrowOver(st.type) || st.side !== chef.side) break;
-      tx = px;
-      ty = py;
-    }
-
-    if (Math.hypot(tx - chef.x, ty - chef.y) < 0.4) return;
+    const coneDeg =
+      this.difficulty === 'easy' || this.mode === 'tutorial'
+        ? THROW_CONE_DEG_EASY
+        : THROW_CONE_DEG_NORMAL;
+    const res = computeThrowTarget(chef, this.stations, this.stationMap, this.chefs, {
+      coneDeg,
+      item,
+    });
+    if (!res.valid) return;
 
     chef.held = null;
     this.thrownItems.push({
@@ -640,12 +837,15 @@ export class KitchenSim {
       item,
       startX: chef.x,
       startY: chef.y,
-      targetX: tx,
-      targetY: ty,
+      targetX: res.targetX,
+      targetY: res.targetY,
       t: 0,
       duration: 0.34,
       height: 1.35,
       fromChefId: chef.id,
+      targetKind: res.kind,
+      targetId: res.targetId,
+      distance: res.distance,
     });
     this.events.push({ type: 'throw', side: chef.side, x: chef.x, y: chef.y, label: item.itemId });
   }
@@ -658,37 +858,68 @@ export class KitchenSim {
       const curX = th.startX + (th.targetX - th.startX) * Math.min(1, th.t);
       const curY = th.startY + (th.targetY - th.startY) * Math.min(1, th.t);
 
-      // Teammate catch check (radius 0.85 tile, empty hands)
+      // Teammate catch check (radius 0.9 tile, empty hands)
       const catcher = this.chefs.find(
         (c) =>
           c.id !== th.fromChefId &&
           c.side === th.side &&
           !c.held &&
-          Math.hypot(c.x - curX, c.y - curY) <= 0.85
+          Math.hypot(c.x - curX, c.y - curY) <= 0.9
       );
       if (catcher && th.t >= 0.25) {
         catcher.held = th.item;
         catcher.stats.throwsCaught++;
-        this.events.push({ type: 'catch', side: th.side, x: catcher.x, y: catcher.y, label: th.item.itemId });
+        this.events.push({
+          type: 'catch',
+          side: th.side,
+          x: catcher.x,
+          y: catcher.y,
+          value: th.distance ?? Math.hypot(th.targetX - th.startX, th.targetY - th.startY),
+          label: th.item.itemId,
+        });
         this.thrownItems.splice(i, 1);
         continue;
       }
 
       if (th.t >= 1) {
         this.thrownItems.splice(i, 1);
-        const st = this.stationMap.get(tileKey(Math.floor(th.targetX), Math.floor(th.targetY)));
+        const st =
+          (th.targetId ? this.stations.find((s) => s.id === th.targetId) : undefined) ??
+          this.stationMap.get(tileKey(Math.floor(th.targetX), Math.floor(th.targetY)));
+        const canLandOnStove =
+          st &&
+          isStoveType(st.type) &&
+          INGREDIENTS[th.item.itemId]?.cookTo &&
+          INGREDIENTS[th.item.itemId]?.cookAppliance === getStoveAppliance(st) &&
+          th.item.state !== 'burnt';
         if (
           st &&
           st.side === th.side &&
           !st.item &&
+          !st.onFire &&
           (st.type === 'cutting_board' ||
             st.type === 'cutting_pro' ||
             st.type === 'counter' ||
-            st.type === 'conveyor')
+            st.type === 'conveyor' ||
+            canLandOnStove)
         ) {
           st.item = th.item;
           st.progress = 0;
-          this.events.push({ type: 'place', side: th.side, x: st.x + 0.5, y: st.y + 0.5 });
+          if (
+            (this.difficulty === 'easy' || this.mode === 'tutorial') &&
+            (st.type === 'cutting_board' || st.type === 'cutting_pro') &&
+            INGREDIENTS[th.item.itemId]?.chopTo
+          ) {
+            st.autoWork = true;
+          }
+          this.events.push({
+            type: 'place',
+            side: th.side,
+            x: st.x + 0.5,
+            y: st.y + 0.5,
+            value: th.distance ?? Math.hypot(th.targetX - th.startX, th.targetY - th.startY),
+            label: 'station',
+          });
         } else {
           // Drop cleanly onto floor (never disappears)
           const fx = Math.max(1.2, Math.min(this.width - 1.2, th.targetX));
@@ -731,20 +962,39 @@ export class KitchenSim {
   }
 
   public handleInteractPress(chef: Chef, st: Station): void {
+    this.handleInteractPressInner(chef, st);
+    if (this.mode === 'tutorial' && this.tutorialCtrl) {
+      this.tutorialCtrl.evaluate(this, this.events, 0);
+    }
+  }
+
+  private handleInteractPressInner(chef: Chef, st: Station): void {
     const sideState = this.sides[chef.side];
 
-    // Water extinguishing on burning station (method 1: instant mug.glb splash)
+    // Water extinguishing on burning station (method 1: instant mug.glb splash; tutorial 1-tap safe extinguish)
     if (st.onFire) {
       if (chef.held && chef.held.itemId === 'water_mug' && chef.held.hasWater) {
         st.onFire = false;
         st.fireTimer = 0;
         st.spreadTimer = 0;
         st.burnProgress = 0;
+        st.progress = 0;
+        st.autoWork = false;
         chef.held.hasWater = false;
         chef.held.label = 'Ca rỗng';
         chef.stats.firesExtinguished++;
         sideState.firesExtinguished++;
         this.events.push({ type: 'fire_extinguish', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+      } else if (this.mode === 'tutorial' || this.difficulty === 'easy') {
+        st.onFire = false;
+        st.fireTimer = 0;
+        st.spreadTimer = 0;
+        st.burnProgress = 0;
+        st.progress = 0;
+        st.autoWork = false;
+        chef.stats.firesExtinguished++;
+        sideState.firesExtinguished++;
+        this.events.push({ type: 'fire_extinguish', side: chef.side, x: st.x + 0.5, y: st.y + 0.5, label: 'hand' });
       }
       return;
     }
@@ -831,16 +1081,38 @@ export class KitchenSim {
         st.cleanStack = sideState.cleanDishesInRack;
         chef.held = null;
         this.events.push({ type: 'place', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+      } else if (chef.held && !chef.held.container && !chef.held.contents && sideState.cleanDishesInRack > 0) {
+        // 2-way QoL: holding a ready ingredient & pressing plate rack grabs a plate and assembles immediately
+        const freshPlate: HeldItem = {
+          id: this.genId('item'),
+          itemId: 'plate_clean',
+          state: 'raw',
+          container: 'plate',
+          contents: [],
+          label: 'Dĩa sạch',
+        };
+        const assembled = tryAssembleOnContainer(freshPlate, chef.held, this.unlockedMenus);
+        if (assembled) {
+          sideState.cleanDishesInRack--;
+          st.cleanStack = sideState.cleanDishesInRack;
+          chef.held = assembled;
+          this.events.push({ type: 'pickup', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+        }
       }
       return;
     }
 
-    // Sink (drop dirty plates, refill mug, or take dirty plates)
+    // Sink (drop dirty plates, refill mug, or trigger 1-tap auto-wash in easy/tutorial)
     if (st.type === 'sink' || st.type === 'sink_pressure') {
       if (chef.held && chef.held.itemId === 'plate_dirty') {
         st.dirtyStack++;
         chef.held = null;
+        if (this.difficulty === 'easy' || this.mode === 'tutorial') st.autoWork = true;
         this.events.push({ type: 'place', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
+        return;
+      }
+      if (!chef.held && st.dirtyStack > 0 && (this.difficulty === 'easy' || this.mode === 'tutorial')) {
+        st.autoWork = true;
         return;
       }
       if (chef.held && chef.held.itemId === 'water_mug' && !chef.held.hasWater) {
@@ -957,6 +1229,13 @@ export class KitchenSim {
       if (chef.held && !st.item) {
         st.item = chef.held;
         st.progress = 0;
+        if (
+          (this.difficulty === 'easy' || this.mode === 'tutorial') &&
+          (st.type === 'cutting_board' || st.type === 'cutting_pro') &&
+          INGREDIENTS[chef.held.itemId]?.chopTo
+        ) {
+          st.autoWork = true;
+        }
         chef.held = null;
         this.events.push({ type: 'place', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
         return;
@@ -1012,11 +1291,42 @@ export class KitchenSim {
     }
   }
 
+  private getChopTime(st: Station, rawChopTime: number): number {
+    const boardMult = st.type === 'cutting_pro' ? 1.45 : 1.0;
+    const cardMult = this.hasModifier('easy_fast_chop') ? 1.5 : 1.0;
+    const base =
+      this.difficulty === 'easy' || this.mode === 'tutorial'
+        ? Math.min(0.95, Math.max(0.8, rawChopTime * 0.72))
+        : rawChopTime;
+    return base / (boardMult * cardMult);
+  }
+
+  private getWashTime(st: Station): number {
+    const cardMult = this.hasModifier('easy_fast_wash') ? 2.0 : 1.0;
+    const base =
+      this.difficulty === 'easy' || this.mode === 'tutorial'
+        ? st.type === 'sink_pressure'
+          ? 0.55
+          : 0.9
+        : st.type === 'sink_pressure'
+        ? 0.7
+        : 1.4;
+    return base / cardMult;
+  }
+
+  private getCookTime(rawCookTime: number): number {
+    if (this.difficulty === 'easy' || this.mode === 'tutorial') {
+      return Math.min(3.2, Math.max(2.5, rawCookTime * 0.85));
+    }
+    return rawCookTime;
+  }
+
   private tryContinuousWork(chef: Chef, st: Station, dt: number, speedMult: number): void {
     // Method 2: Emergency bare-hand fire extinguish (1.2s hold, 2.5s cooldown)
     if (st.onFire && chef.extinguishCooldown <= 0) {
       chef.isWorking = true;
       chef.workType = 'extinguish';
+      this.workedStationIds.add(st.id);
       st.progress += (dt * speedMult) / 1.2;
       if (st.progress >= 1) {
         st.onFire = false;
@@ -1024,6 +1334,7 @@ export class KitchenSim {
         st.spreadTimer = 0;
         st.burnProgress = 0;
         st.progress = 0;
+        st.autoWork = false;
         chef.extinguishCooldown = 2.5;
         chef.stats.firesExtinguished++;
         this.sides[chef.side].firesExtinguished++;
@@ -1038,8 +1349,8 @@ export class KitchenSim {
       if (def && def.chopTo && def.chopTime) {
         chef.isWorking = true;
         chef.workType = 'chop';
-        const boardMult = st.type === 'cutting_pro' ? 1.45 : 1.0;
-        st.progress += (dt * speedMult * boardMult) / def.chopTime;
+        this.workedStationIds.add(st.id);
+        st.progress += (dt * speedMult) / this.getChopTime(st, def.chopTime);
         if (this.tick % 4 === 0) {
           this.events.push({ type: 'chop', side: chef.side, x: st.x + 0.5, y: st.y + 0.5 });
         }
@@ -1048,6 +1359,7 @@ export class KitchenSim {
           st.item.state = 'chopped';
           st.item.label = getItemLabel(def.chopTo);
           st.progress = 0;
+          st.autoWork = false;
           chef.stats.itemsChopped++;
         }
         return;
@@ -1058,11 +1370,12 @@ export class KitchenSim {
     if ((st.type === 'sink' || st.type === 'sink_pressure') && st.dirtyStack > 0) {
       chef.isWorking = true;
       chef.workType = 'wash';
-      const washTime = st.type === 'sink_pressure' ? 0.7 : 1.4;
-      st.progress += (dt * speedMult) / washTime;
+      this.workedStationIds.add(st.id);
+      st.progress += (dt * speedMult) / this.getWashTime(st);
       if (st.progress >= 1) {
         st.progress = 0;
         st.dirtyStack--;
+        if (st.dirtyStack <= 0) st.autoWork = false;
         const sideState = this.sides[chef.side];
         if (sideState.dirtyDishesWaiting > 0) sideState.dirtyDishesWaiting--;
         sideState.cleanDishesInRack = Math.min(sideState.dishPoolTotal, sideState.cleanDishesInRack + 1);
@@ -1076,6 +1389,7 @@ export class KitchenSim {
 
   private updateStations(dt: number): void {
     const turboHeat = this.hasModifier('turbo_heat');
+    const isEasyOrTut = this.difficulty === 'easy' || this.mode === 'tutorial';
 
     for (const st of this.stations) {
       const sideState = this.sides[st.side];
@@ -1085,8 +1399,52 @@ export class KitchenSim {
         st.waterRefillTimer = Math.max(0, st.waterRefillTimer - dt);
       }
 
-      // Active fire timer & spread
+      // One-tap auto-chop & auto-wash for kid-friendly Easy & Tutorial modes
+      if (st.autoWork && !this.workedStationIds.has(st.id)) {
+        if ((st.type === 'cutting_board' || st.type === 'cutting_pro') && st.item) {
+          const def = INGREDIENTS[st.item.itemId];
+          if (def && def.chopTo && def.chopTime) {
+            st.progress += dt / this.getChopTime(st, def.chopTime);
+            if (this.tick % 5 === 0) {
+              this.events.push({ type: 'chop', side: st.side, x: st.x + 0.5, y: st.y + 0.5 });
+            }
+            if (st.progress >= 1) {
+              st.item.itemId = def.chopTo;
+              st.item.state = 'chopped';
+              st.item.label = getItemLabel(def.chopTo);
+              st.progress = 0;
+              st.autoWork = false;
+              const chef = this.chefs.find((c) => c.side === st.side);
+              if (chef) chef.stats.itemsChopped++;
+            }
+          } else {
+            st.autoWork = false;
+          }
+        } else if ((st.type === 'sink' || st.type === 'sink_pressure') && st.dirtyStack > 0) {
+          st.progress += dt / this.getWashTime(st);
+          if (st.progress >= 1) {
+            st.progress = 0;
+            st.dirtyStack--;
+            if (st.dirtyStack <= 0) st.autoWork = false;
+            if (sideState.dirtyDishesWaiting > 0) sideState.dirtyDishesWaiting--;
+            sideState.cleanDishesInRack = Math.min(sideState.dishPoolTotal, sideState.cleanDishesInRack + 1);
+            const rack = this.stations.find((s) => s.side === st.side && s.type === 'plate_rack');
+            if (rack) rack.cleanStack = sideState.cleanDishesInRack;
+            const chef = this.chefs.find((c) => c.side === st.side);
+            if (chef) chef.stats.dishesWashed++;
+            this.events.push({ type: 'wash_done', side: st.side, x: st.x + 0.5, y: st.y + 0.5 });
+          }
+        } else {
+          st.autoWork = false;
+        }
+      }
+
+      // Active fire timer & spread (no spread & no sprinkler loss in tutorial mode)
       if (st.onFire) {
+        if (this.mode === 'tutorial') {
+          st.fireTimer += dt;
+          continue;
+        }
         st.fireTimer += dt;
         st.spreadTimer += dt;
         if (st.spreadTimer >= 10.0) {
@@ -1113,7 +1471,7 @@ export class KitchenSim {
 
       // Cooking phase
       if (st.item.state !== 'cooked' && st.item.state !== 'burnt' && def && def.cookTo && def.cookAppliance === app) {
-        const cookTime = def.cookTime ?? 4.0;
+        const cookTime = this.getCookTime(def.cookTime ?? 4.0);
         st.progress += (dt * speedMult) / cookTime;
         if (st.progress >= 1) {
           st.progress = 1;
@@ -1129,7 +1487,20 @@ export class KitchenSim {
           this.events.push({ type: 'cook_done', side: st.side, x: st.x + 0.5, y: st.y + 0.5 });
         }
       } else if (st.item.state === 'cooked') {
-        // Burn grace phase
+        if (isEasyOrTut) {
+          // Kid-friendly Easy & Tutorial: never burn to ash, never ignite, gentle reminder after ~25s
+          st.burnProgress = Math.min(0.5, st.burnProgress + dt / 50);
+          if (st.burnProgress >= 0.5) {
+            if (!st.overheatAlert) {
+              this.events.push({ type: 'cook_ready_reminder', side: st.side, x: st.x + 0.5, y: st.y + 0.5 });
+            }
+            st.overheatAlert = true;
+          } else {
+            st.overheatAlert = false;
+          }
+          continue;
+        }
+        // Normal / Challenge: Burn grace phase -> burnt + fire
         const baseGrace = def?.burnGrace ?? DISHES[st.item.itemId]?.burnGrace ?? 7.0;
         if (baseGrace >= 900) continue; // cup_coffee never burns
         const grace = baseGrace * (turboHeat ? 0.7 : 1.0);
@@ -1151,11 +1522,13 @@ export class KitchenSim {
       }
     }
 
-    // Check total simultaneous fires >= 3 on any side
-    for (const sideState of this.sides) {
-      const fireCount = this.stations.filter((st) => st.side === sideState.side && st.onFire).length;
-      if (fireCount >= 3) {
-        this.triggerEmergencySprinkler(sideState.side);
+    // Check total simultaneous fires >= 3 on any side (disabled in tutorial)
+    if (this.mode !== 'tutorial') {
+      for (const sideState of this.sides) {
+        const fireCount = this.stations.filter((st) => st.side === sideState.side && st.onFire).length;
+        if (fireCount >= 3) {
+          this.triggerEmergencySprinkler(sideState.side);
+        }
       }
     }
   }
@@ -1181,7 +1554,19 @@ export class KitchenSim {
     }
   }
 
+  private damageHeart(sideState: KitchenSideState, x: number, y: number, eventType: 'customer_leave' | 'emergency_sprinkler'): void {
+    if (this.mode === 'tutorial') return;
+    if (this.noFailMode && sideState.hearts <= 1) {
+      sideState.hearts = 1;
+      this.events.push({ type: 'gentle_warn', side: sideState.side, x, y, value: sideState.hearts });
+      return;
+    }
+    sideState.hearts = Math.max(0, sideState.hearts - 1);
+    this.events.push({ type: eventType, side: sideState.side, x, y, value: sideState.hearts });
+  }
+
   private triggerEmergencySprinkler(side: SideId): void {
+    if (this.mode === 'tutorial') return;
     const sideState = this.sides[side];
     for (const st of this.stations) {
       if (st.side === side && st.onFire) {
@@ -1192,37 +1577,34 @@ export class KitchenSim {
         st.progress = 0;
       }
     }
-    sideState.hearts = Math.max(0, sideState.hearts - 1);
     sideState.combo = 0;
-    this.events.push({
-      type: 'emergency_sprinkler',
-      side,
-      x: side === 0 ? 5 : 16,
-      y: 3.5,
-      value: sideState.hearts,
-    });
+    this.damageHeart(sideState, side === 0 ? 5 : 16, 3.5, 'emergency_sprinkler');
   }
 
   private getSpawnInterval(side: SideId): number {
     const dayScale = Math.max(0.45, 1.0 - (this.day - 1) * 0.038);
-    let base = 12.0 * dayScale;
+    let base = (this.difficulty === 'easy' ? 14.5 : 12.0) * dayScale;
     if (this.mode === 'solo') base *= 1.45;
     if (this.sides[side]?.rushHourTimer > 0) base /= 1.3;
-    return Math.max(4.6, base);
+    return Math.max(this.difficulty === 'easy' ? 7.5 : 4.6, base);
   }
 
   private updateCustomers(dt: number): void {
     const dishes = getDishesForMenus(this.unlockedMenus);
     const vipUnlocked = this.hasModifier('vip_royals') || this.day >= 6;
+    const isTutorial = this.mode === 'tutorial';
 
-    for (const sideState of this.sides) {
-      const side = sideState.side;
-      // Stop new spawns in final 10s
-      if (this.dayTimeRemaining > 10) {
-        this.spawnTimers[side] -= dt;
-        if (this.spawnTimers[side] <= 0) {
-          this.spawnTimers[side] = this.getSpawnInterval(side);
-          this.trySpawnCustomer(side, dishes, vipUnlocked, false);
+    if (!isTutorial) {
+      for (const sideState of this.sides) {
+        const side = sideState.side;
+        const hasQuotaLeft = sideState.customersSpawnedToday < sideState.customersQuotaToday;
+        // Stop new spawns in final 10s or once daily quota is reached
+        if (this.dayTimeRemaining > 10 && hasQuotaLeft) {
+          this.spawnTimers[side] -= dt;
+          if (this.spawnTimers[side] <= 0) {
+            this.spawnTimers[side] = this.getSpawnInterval(side);
+            this.trySpawnCustomer(side, dishes, vipUnlocked, false);
+          }
         }
       }
     }
@@ -1245,6 +1627,7 @@ export class KitchenSim {
           c.y += (dy / dist) * speed * dt;
         }
       } else if (c.state === 'seated') {
+        if (isTutorial) continue; // Frozen patience in tutorial mode
         const prevPatience = c.patience;
         const chefAttending = this.chefs.some(
           (chef) =>
@@ -1267,10 +1650,9 @@ export class KitchenSim {
           c.targetY = door.y;
           const tbl = this.stations.find((s) => s.id === c.tableId);
           if (tbl) tbl.seatOccupiedBy = null;
-          sideState.hearts = Math.max(0, sideState.hearts - 1);
           sideState.customersLost++;
           sideState.combo = 0;
-          this.events.push({ type: 'customer_leave', side: c.side, x: c.x, y: c.y, value: sideState.hearts });
+          this.damageHeart(sideState, c.x, c.y, 'customer_leave');
         }
       } else if (c.state === 'eating') {
         c.eatTimer -= dt;
@@ -1319,8 +1701,8 @@ export class KitchenSim {
       (s) => s.side === side && s.type === 'dining_table' && !s.seatOccupiedBy && !s.item
     );
     const activeCount = this.customers.filter((c) => c.side === side && (c.state === 'entering' || c.state === 'seated' || c.state === 'eating')).length;
-    const baseMax = this.mode === 'solo' ? Math.max(1, this.stations.filter((s) => s.side === side && s.type === 'dining_table').length - 1) : 6;
-    const maxTables = this.day === 1 ? Math.min(2, baseMax) : baseMax;
+    const totalTables = this.stations.filter((s) => s.side === side && s.type === 'dining_table').length;
+    const maxTables = getMaxConcurrentTables(this.day, this.difficulty, this.mode, totalTables);
     if (tables.length === 0 || activeCount >= maxTables) return false;
 
     const tbl = tables[Math.floor(this.rng() * tables.length)];
@@ -1329,7 +1711,11 @@ export class KitchenSim {
       this.day === 1 ? dishes.filter((d) => d.id !== 'burger_cheese_double') : dishes;
     const selectableDishes = dishPool.length > 0 ? dishPool : dishes;
     const dish = selectableDishes[Math.floor(this.rng() * selectableDishes.length)];
-    const isVip = forceVip || (vipUnlocked && this.rng() < Math.min(0.42, 0.14 + this.day * 0.02));
+    const vipChance =
+      this.difficulty === 'easy'
+        ? Math.min(0.2, 0.1 + this.day * 0.008)
+        : Math.min(0.42, 0.14 + this.day * 0.02);
+    const isVip = forceVip || (vipUnlocked && this.rng() < vipChance);
     const petModel = isVip
       ? PET_MODELS_VIP[Math.floor(this.rng() * PET_MODELS_VIP.length)]
       : PET_MODELS_NORMAL[Math.floor(this.rng() * PET_MODELS_NORMAL.length)];
@@ -1362,6 +1748,9 @@ export class KitchenSim {
 
     tbl.seatOccupiedBy = cust.id;
     this.customers.push(cust);
+    if (this.sides[side]) {
+      this.sides[side].customersSpawnedToday++;
+    }
     return true;
   }
 
@@ -1410,13 +1799,21 @@ export class KitchenSim {
       });
     }
 
-    // 1v1 Versus Sabotage trigger: Combo multiple of 3 OR VIP served
-    if (this.mode === 'versus' && ((sideState.combo > 0 && sideState.combo % 3 === 0) || cust.isVip)) {
-      this.triggerSabotage(chef.side);
+    // 1v1 Versus Sabotage trigger:
+    // - Easy: disabled unless lightSabotage is enabled (then Combo multiple of 5 sends +1 dirty plate)
+    // - Normal/Challenge: Combo multiple of 3 OR VIP served
+    if (this.mode === 'versus') {
+      if (this.difficulty === 'easy') {
+        if (this.lightSabotage && sideState.combo > 0 && sideState.combo % 5 === 0) {
+          this.triggerSabotage(chef.side, 'dirty_plates', 1);
+        }
+      } else if ((sideState.combo > 0 && sideState.combo % 3 === 0) || cust.isVip) {
+        this.triggerSabotage(chef.side);
+      }
     }
   }
 
-  public triggerSabotage(fromSide: SideId, forcedType?: SabotageType): SabotageType {
+  public triggerSabotage(fromSide: SideId, forcedType?: SabotageType, dirtyAmount = 2): SabotageType {
     const targetSide: SideId = fromSide === 0 ? 1 : 0;
     const srcState = this.sides[fromSide];
     const dstState = this.sides[targetSide];
@@ -1436,9 +1833,9 @@ export class KitchenSim {
       const sink = this.stations.find(
         (s) => s.side === targetSide && (s.type === 'sink' || s.type === 'sink_pressure')
       );
-      if (rack) rack.dirtyStack += 2;
-      else if (sink) sink.dirtyStack += 2;
-      dstState.dirtyDishesWaiting += 2;
+      if (rack) rack.dirtyStack += dirtyAmount;
+      else if (sink) sink.dirtyStack += dirtyAmount;
+      dstState.dirtyDishesWaiting += dirtyAmount;
     } else if (chosen === 'overheat_stoves') {
       dstState.sabotage.overheatTimer = 12.0;
       dstState.overheatTimer = 12.0;
@@ -1459,47 +1856,77 @@ export class KitchenSim {
     return chosen;
   }
 
-  private checkEndConditions(): void {
-    if (this.mode === 'versus') {
-      const h0 = this.sides[0].hearts;
-      const h1 = this.sides[1].hearts;
-      if (h0 <= 0 && h1 <= 0) {
+  private checkEndConditions(dt = 0): void {
+    if (!this.noFailMode) {
+      if (this.mode === 'versus') {
+        const h0 = this.sides[0].hearts;
+        const h1 = this.sides[1].hearts;
+        if (h0 <= 0 && h1 <= 0) {
+          this.phase = 'gameover';
+          this.winnerSide = 'tie';
+          this.events.push({ type: 'gameover', side: 0, x: this.width / 2, y: this.height / 2, label: 'tie' });
+          return;
+        }
+        if (h0 <= 0 || h1 <= 0) {
+          this.phase = 'gameover';
+          this.winnerSide = h0 <= 0 ? 1 : 0;
+          this.events.push({
+            type: 'gameover',
+            side: this.winnerSide,
+            x: this.width / 2,
+            y: this.height / 2,
+            label: `side_${this.winnerSide}`,
+          });
+          return;
+        }
+      } else if (this.sides[0].hearts <= 0) {
         this.phase = 'gameover';
-        this.winnerSide = 'tie';
-        this.events.push({ type: 'gameover', side: 0, x: this.width / 2, y: this.height / 2, label: 'tie' });
+        this.winnerSide = null;
+        this.events.push({ type: 'gameover', side: 0, x: this.width / 2, y: this.height / 2 });
         return;
       }
-      if (h0 <= 0 || h1 <= 0) {
-        this.phase = 'gameover';
-        this.winnerSide = h0 <= 0 ? 1 : 0;
-        this.events.push({
-          type: 'gameover',
-          side: this.winnerSide,
-          x: this.width / 2,
-          y: this.height / 2,
-          label: `side_${this.winnerSide}`,
-        });
-        return;
+    }
+
+    const activeCustomers = this.customers.filter(
+      (c) => c.state !== 'leaving_happy' && c.state !== 'leaving_angry'
+    ).length;
+
+    // Gentle early finish when entire planned customer quota for the day is served
+    const quotaDone = this.sides.every(
+      (s) => s.customersQuotaToday > 0 && s.customersSpawnedToday >= s.customersQuotaToday
+    );
+    if (quotaDone && activeCustomers === 0 && this.dayTimeRemaining > 0) {
+      if (!this.canFinishEarly) {
+        this.canFinishEarly = true;
+        this.earlyFinishTimer = 0;
+        this.events.push({ type: 'early_finish_ready', side: 0, x: this.width / 2, y: this.height / 2 });
       }
-    } else if (this.sides[0].hearts <= 0) {
-      this.phase = 'gameover';
-      this.winnerSide = null;
-      this.events.push({ type: 'gameover', side: 0, x: this.width / 2, y: this.height / 2 });
+      this.earlyFinishTimer += dt;
+      if (this.earlyFinishTimer >= 3.0) {
+        this.finishDay();
+      }
       return;
     }
 
-    // End day when clock is 0 and no customers remain (or +25s overtime safety cap)
-    const activeCustomers = this.customers.filter((c) => c.state !== 'leaving_happy' && c.state !== 'leaving_angry').length;
-    if (this.dayTimeRemaining <= 0 && (activeCustomers === 0 || this.overtimeTimer >= 25.0)) {
+    // Gentle timeout: when clock hits 0, end shift cleanly WITHOUT penalizing hearts for remaining customers
+    if (this.dayTimeRemaining <= 0) {
       this.finishDay();
     }
+  }
+
+  public finishDayEarly(): void {
+    if (this.phase !== 'day' || !this.canFinishEarly) return;
+    this.finishDay();
   }
 
   public finishDay(): void {
     const bonusCoins = 25 + (this.hasModifier('ice_slick') ? 30 : 0);
     for (const s of this.sides) {
       s.coins += bonusCoins;
-      if (s.customersLost === 0 && s.hearts < s.maxHearts) {
+      if (this.difficulty === 'easy') {
+        const healAmt = ROGUELIKE_CARD_DAYS.includes(this.day) ? 2 : 1;
+        s.hearts = Math.min(s.maxHearts, s.hearts + healAmt);
+      } else if (s.customersLost === 0 && s.hearts < s.maxHearts) {
         s.hearts = Math.min(s.maxHearts, s.hearts + 1);
       }
       const stars =
@@ -1543,7 +1970,8 @@ export class KitchenSim {
         this.day,
         this.activeModifiers,
         this.unlockedMenus,
-        this.rng
+        this.rng,
+        this.difficulty
       );
       if (this.pendingCardChoices.length > 0) {
         this.phase = 'card_pick';
@@ -1571,11 +1999,22 @@ export class KitchenSim {
     if (card.unlocksMenu && !this.unlockedMenus.includes(card.unlocksMenu)) {
       this.unlockedMenus.push(card.unlocksMenu);
       this.grantMenuCratesAndAppliances(card.unlocksMenu);
+      if (this.difficulty === 'easy') {
+        this.placeFreeStation(0, 'conveyor', { dir: 'E' });
+      }
     }
     if (card.extraHeart) {
       for (const s of this.sides) s.hearts = Math.min(s.maxHearts + 1, s.hearts + 1);
     }
-    if (card.turboConveyor) {
+    if (card.extraHearts) {
+      for (const s of this.sides) s.hearts = Math.min(s.maxHearts, s.hearts + card.extraHearts);
+    }
+    if (card.grantTable) {
+      for (const s of this.sides) {
+        this.placeFreeStation(s.side, 'dining_table');
+      }
+    }
+    if (card.turboConveyor || card.grantConveyor) {
       this.placeFreeStation(0, 'conveyor', { dir: 'E' });
     }
 
@@ -1703,6 +2142,9 @@ export class KitchenSim {
       sideState.cleanDishesInRack += bp.addsDishes;
     }
     this.events.push({ type: 'place_station', side, x: x + 0.5, y: y + 0.5, label: bp.id });
+    if (this.mode === 'tutorial' && this.tutorialCtrl) {
+      this.tutorialCtrl.evaluate(this, this.events, 0);
+    }
     return true;
   }
 
@@ -1740,6 +2182,9 @@ export class KitchenSim {
     const st = this.stationMap.get(tileKey(x, y));
     if (!st || st.side !== side || isWalkableType(st.type) || st.type === 'wall') return false;
     st.dir = rotateDir(st.dir);
+    if (this.mode === 'tutorial' && this.tutorialCtrl) {
+      this.tutorialCtrl.evaluate(this, this.events, 0);
+    }
     return true;
   }
 
@@ -1768,7 +2213,13 @@ export class KitchenSim {
       endless: this.endless,
       dayTimeRemaining: this.dayTimeRemaining,
       dayDuration: this.dayDuration,
+      shiftDurationSec: this.dayDuration,
       overtimeTimer: this.overtimeTimer,
+      noFailMode: this.noFailMode,
+      lightSabotage: this.lightSabotage,
+      canFinishEarly: this.canFinishEarly,
+      earlyFinishTimer: this.earlyFinishTimer,
+      tutorial: this.tutorialCtrl ? this.tutorialCtrl.getState(this) : null,
       width: this.width,
       height: this.height,
       unlockedMenus: [...this.unlockedMenus],

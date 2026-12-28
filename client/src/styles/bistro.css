@@ -958,3 +958,318 @@ body,
     display: none;
   }
 }
+
+/* Shift Timer Bar, Easy Mode Toggles & Early Finish */
+.shift-timer-pill {
+  gap: 8px;
+}
+
+.shift-bar-track {
+  width: 68px;
+  height: 7px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1px solid var(--ui-border-strong);
+  overflow: hidden;
+}
+
+.shift-bar-fill {
+  height: 100%;
+  transition: width 0.15s linear;
+}
+
+.hud-icon-btn.active-hint {
+  border-color: var(--ui-good);
+  box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.35);
+}
+
+.lobby-toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.lobby-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--ui-surface-raised);
+  border: 1.5px solid var(--ui-border);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.lobby-toggle input {
+  accent-color: var(--ui-good);
+  cursor: pointer;
+}
+
+.btn-tutorial-entry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1.5px solid var(--ui-focus);
+  background: var(--ui-surface-raised);
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.12s ease, transform 0.08s ease;
+}
+
+.btn-tutorial-entry:hover {
+  background: var(--ui-surface-hover);
+}
+
+.tutorial-badge-done {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.18);
+  border: 1px solid var(--ui-good);
+  color: var(--ui-good);
+}
+
+.early-finish-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--ui-surface-solid);
+  border: 1.5px solid var(--ui-good);
+  box-shadow: var(--ui-shadow);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ui-text);
+  z-index: 30;
+}
+
+.praise-toast {
+  position: absolute;
+  top: 100px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.92);
+  border: 1.5px solid var(--ui-coin);
+  color: var(--ui-coin);
+  font-size: 13px;
+  font-weight: 800;
+  pointer-events: none;
+  z-index: 28;
+  animation: praise-pop 0.25s ease-out;
+}
+
+@keyframes praise-pop {
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.92); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+/* Order Bubble Mini Recipe Chain & Contextual Keycap Prompt */
+.recipe-mini-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  max-width: 196px;
+  margin: 2px 0;
+}
+
+.recipe-mini-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #0f172a;
+  border: 1px solid var(--ui-border-strong);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ui-text);
+  white-space: nowrap;
+}
+
+.recipe-mini-chip.final {
+  border-color: var(--ui-good);
+  color: var(--ui-good);
+}
+
+.context-key-pill {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1.5px solid var(--ui-border-strong);
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.6);
+  color: var(--ui-text);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.station-overlay.ready {
+  background: rgba(17, 24, 39, 0.94);
+  border-color: var(--ui-warn);
+  color: var(--ui-warn);
+}
+
+/* Tutorial Step Guide Card (Day 0) */
+.tutorial-hud-card {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(920px, 96vw);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: #161b26;
+  border: 1.5px solid #38bdf8;
+  box-shadow: var(--ui-shadow);
+  color: #f1f5f9;
+  z-index: 26;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.tutorial-hud-card.step-flash {
+  border-color: #2dd4bf;
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.35), var(--ui-shadow);
+}
+
+.tutorial-hud-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tutorial-hud-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #0f172a;
+  border: 1.5px solid #475569;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tutorial-hud-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tutorial-hud-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tutorial-hud-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #f1f5f9;
+}
+
+.tutorial-sub-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.16);
+  border: 1px solid #2dd4bf;
+  color: #2dd4bf;
+}
+
+.tutorial-key-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tutorial-hud-desc {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.25;
+}
+
+.tutorial-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #0f172a;
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.tutorial-progress-fill {
+  height: 100%;
+  background: #2dd4bf;
+  transition: width 0.25s ease;
+}
+
+.tutorial-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tut-btn {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.tutorial-night-dock {
+  width: min(560px, 95vw);
+}
+
+@media (max-width: 900px) {
+  .tutorial-hud-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .tutorial-hud-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .shift-bar-track {
+    width: 44px;
+  }
+}

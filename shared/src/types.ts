@@ -1,5 +1,5 @@
-export type GameMode = 'coop' | 'versus' | 'solo';
-export type Difficulty = 'normal' | 'challenge';
+export type GameMode = 'coop' | 'versus' | 'solo' | 'tutorial';
+export type Difficulty = 'easy' | 'normal' | 'challenge';
 export type GamePhase =
   | 'lobby'
   | 'day'
@@ -28,6 +28,32 @@ export interface HeldItem {
   hasWater?: boolean; // for mug/cup fire extinguishing
   meltRemaining?: number; // for ice_cream (15s)
   label?: string;
+}
+
+export interface TutorialHighlightTile {
+  x: number;
+  z: number;
+  kind: 'move' | 'target' | 'stand' | 'place';
+}
+
+export interface TutorialGuideState {
+  active: boolean;
+  stepIndex: number;
+  totalSteps: number;
+  stepId: string;
+  title: string;
+  instruction: string;
+  iconKey: string;
+  keyHints: string[];
+  highlightTiles: TutorialHighlightTile[];
+  completed: boolean;
+  subProgress?: { current: number; target: number };
+}
+
+export interface SimOptions {
+  noFailMode?: boolean;
+  lightSabotage?: boolean;
+  tutorialCoop?: boolean;
 }
 
 export type StationType =
@@ -77,6 +103,7 @@ export interface Station {
   isChefSpawn?: number; // chef index if spawn anchor
   decor?: 'awning' | 'parasol_a' | 'parasol_b' | 'planter' | 'tree' | 'fence';
   overheatAlert?: boolean;
+  autoWork?: boolean;
 }
 
 export interface ChefStats {
@@ -143,6 +170,9 @@ export interface ThrownItem {
   duration: number;
   height: number;
   fromChefId: string;
+  targetKind?: 'teammate' | 'station' | 'floor';
+  targetId?: string;
+  distance?: number;
 }
 
 export interface FloorItem {
@@ -210,7 +240,12 @@ export interface SimEvent {
     | 'gameover'
     | 'card_picked'
     | 'pickup'
-    | 'place';
+    | 'place'
+    | 'tutorial_step_done'
+    | 'tutorial_complete'
+    | 'early_finish_ready'
+    | 'gentle_warn'
+    | 'cook_ready_reminder';
   side: SideId;
   x: number;
   y: number;
@@ -235,6 +270,8 @@ export interface KitchenSideState {
   dishesBurnt: number;
   firesExtinguished: number;
   customersLost: number;
+  customersSpawnedToday: number;
+  customersQuotaToday: number;
   overheatTimer: number;
   rushHourTimer: number;
   readyForDay: boolean;
@@ -258,7 +295,13 @@ export interface SimSnapshot {
   endless: boolean;
   dayTimeRemaining: number;
   dayDuration: number;
+  shiftDurationSec: number;
   overtimeTimer: number;
+  noFailMode: boolean;
+  lightSabotage: boolean;
+  canFinishEarly: boolean;
+  earlyFinishTimer: number;
+  tutorial: TutorialGuideState | null;
   width: number;
   height: number;
   unlockedMenus: MenuId[];

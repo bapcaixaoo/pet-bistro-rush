@@ -2,7 +2,9 @@ import { INGREDIENTS, MENU_REQUIRED_APPLIANCES, MENU_REQUIRED_CRATES } from './r
 import type {
   ApplianceType,
   Chef,
+  Difficulty,
   Direction,
+  GameMode,
   LayoutValidationResult,
   MenuId,
   SideId,
@@ -12,6 +14,8 @@ import type {
 
 export const COOP_WIDTH = 12;
 export const COOP_HEIGHT = 8;
+export const TUTORIAL_WIDTH = 9;
+export const TUTORIAL_HEIGHT = 6;
 export const VERSUS_SIDE_WIDTH = 10;
 export const VERSUS_GAP = 2;
 export const VERSUS_WIDTH = VERSUS_SIDE_WIDTH * 2 + VERSUS_GAP; // 22
@@ -172,6 +176,66 @@ export function createCoopLayout(): { width: number; height: number; stations: S
 }
 
 /**
+ * Generates the compact 9x6 Day-0 Tutorial ("Bếp Tập Sự") layout matching Day-1 Burger recipes.
+ */
+export function createTutorialLayout(): { width: number; height: number; stations: Station[] } {
+  const stations: Station[] = [];
+  const W = TUTORIAL_WIDTH;
+  const H = TUTORIAL_HEIGHT;
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let st = makeStation(x, y, 0, 'floor');
+      if (y === 0 || y === H - 1 || x === 0 || x === W - 1) {
+        st = makeStation(x, y, 0, 'wall', { locked: true });
+      }
+      if (y === H - 1 && x === 7) {
+        st = makeStation(x, y, 0, 'door', { locked: true, isCustomerDoor: true });
+      }
+      if (y === 0 && (x === 3 || x === 6)) st.decor = 'awning';
+      stations.push(st);
+    }
+  }
+
+  const set = (x: number, y: number, type: StationType, extra: Partial<Station> = {}) => {
+    const idx = stations.findIndex((s) => s.x === x && s.y === y);
+    if (idx !== -1) {
+      stations[idx] = makeStation(x, y, 0, type, extra);
+    }
+  };
+
+  // Top kitchen wall line (y = 1)
+  set(1, 1, 'crate', { ingredientId: 'bread', locked: true });
+  set(2, 1, 'crate', { ingredientId: 'meat_raw', locked: true });
+  set(3, 1, 'crate', { ingredientId: 'tomato', locked: true });
+  set(4, 1, 'cutting_board', { locked: true });
+  set(5, 1, 'stove_pan', { appliance: 'pan', locked: true });
+  set(6, 1, 'counter');
+  set(7, 1, 'trash', { locked: true });
+
+  // Left utility & water dispenser
+  set(1, 3, 'plate_rack', { cleanStack: 6, locked: true });
+  set(1, 4, 'sink', { locked: true });
+  set(2, 4, 'water_dispenser', { locked: true });
+
+  // Dining table & conveyor target counter
+  set(7, 3, 'dining_table', { locked: true });
+  set(6, 4, 'counter', { locked: true });
+
+  // Chef spawn markers (Chef 0 left-center, Chef 1 near conveyor/table zone)
+  const s0 = stations.find((s) => s.x === 2 && s.y === 3);
+  if (s0) s0.isChefSpawn = 0;
+  const s1 = stations.find((s) => s.x === 6 && s.y === 3);
+  if (s1) s1.isChefSpawn = 1;
+
+  return { width: W, height: H, stations };
+}
+
+export function getInteractRange(difficulty: Difficulty, mode: GameMode): number {
+  return difficulty === 'easy' || mode === 'tutorial' ? 1.55 : 1.45;
+}
+
+/**
  * Generates the default 22x7 1v1 Versus parallel kitchen layout (2 sides of 10x7 + 2-tile divider).
  */
 export function createVersusLayout(): { width: number; height: number; stations: Station[] } {
@@ -256,7 +320,7 @@ export function getCustomerDoor(stations: Station[], side: SideId): { x: number;
 }
 
 /**
- * Pure circle-vs-tile-AABB collision resolution on y = 0 plane.
+ * Pure circle-vs-tile-AABB collision resolution on y = 0 plane with optional corner sliding.
  */
 export function resolveChefMovement(
   x: number,
@@ -264,7 +328,10 @@ export function resolveChefMovement(
   radius: number,
   width: number,
   height: number,
-  stationMap: Map<string, Station>
+  stationMap: Map<string, Station>,
+  moveDx = 0,
+  moveDy = 0,
+  enableCornerSlide = false
 ): { x: number; y: number } {
   let nx = Math.max(radius, Math.min(width - radius, x));
   let ny = Math.max(radius, Math.min(height - radius, y));
@@ -273,6 +340,40 @@ export function resolveChefMovement(
   const maxTx = Math.min(width - 1, Math.floor(nx + radius + 1));
   const minTy = Math.max(0, Math.floor(ny - radius - 1));
   const maxTy = Math.min(height - 1, Math.floor(ny + radius + 1));
+
+  // Gentle corner sliding when brushing the outer corner of a single solid tile
+  if (enableCornerSlide) {
+    const cornerMargin = 0.34;
+    if (Math.abs(moveDx) > 0.25 && Math.abs(moveDy) < 0.15) {
+      const lookTx = Math.floor(nx + Math.sign(moveDx) * (radius + 0.08));
+      const lookTy = Math.floor(ny);
+      const st = stationMap.get(tileKey(lookTx, lookTy));
+      if (st && !isWalkableType(st.type)) {
+        const localY = ny - lookTy;
+        if (localY < cornerMargin) {
+          const adj = stationMap.get(tileKey(lookTx, lookTy - 1));
+          if (adj && isWalkableType(adj.type)) ny -= 0.055;
+        } else if (localY > 1 - cornerMargin) {
+          const adj = stationMap.get(tileKey(lookTx, lookTy + 1));
+          if (adj && isWalkableType(adj.type)) ny += 0.055;
+        }
+      }
+    } else if (Math.abs(moveDy) > 0.25 && Math.abs(moveDx) < 0.15) {
+      const lookTx = Math.floor(nx);
+      const lookTy = Math.floor(ny + Math.sign(moveDy) * (radius + 0.08));
+      const st = stationMap.get(tileKey(lookTx, lookTy));
+      if (st && !isWalkableType(st.type)) {
+        const localX = nx - lookTx;
+        if (localX < cornerMargin) {
+          const adj = stationMap.get(tileKey(lookTx - 1, lookTy));
+          if (adj && isWalkableType(adj.type)) nx -= 0.055;
+        } else if (localX > 1 - cornerMargin) {
+          const adj = stationMap.get(tileKey(lookTx + 1, lookTy));
+          if (adj && isWalkableType(adj.type)) nx += 0.055;
+        }
+      }
+    }
+  }
 
   for (let ty = minTy; ty <= maxTy; ty++) {
     for (let tx = minTx; tx <= maxTx; tx++) {

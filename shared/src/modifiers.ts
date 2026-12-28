@@ -1,4 +1,4 @@
-import type { MenuId } from './types.js';
+import type { Difficulty, MenuId } from './types.js';
 
 export interface ModifierCard {
   id: string;
@@ -14,7 +14,15 @@ export interface ModifierCard {
   turboHeat?: boolean;
   turboConveyor?: boolean;
   extraHeart?: boolean;
+  extraHearts?: number;
+  grantTable?: boolean;
+  grantConveyor?: boolean;
+  washSpeedMult?: number;
+  chopSpeedMult?: number;
+  moveSpeedMult?: number;
   shopPriceMult?: number;
+  punishing?: boolean;
+  friendlyOnly?: boolean;
 }
 
 export const ROGUELIKE_CARD_DAYS = [3, 6, 9, 12];
@@ -70,6 +78,7 @@ export const MODIFIER_CARDS: Record<string, ModifierCard> = {
     summary: 'Mọi món giao giờ cao điểm +40% tip',
     risk: 'Khách dày đặc +35% trong 25s giữa ca',
     rushHour: true,
+    punishing: true,
   },
   ice_slick: {
     id: 'ice_slick',
@@ -78,6 +87,7 @@ export const MODIFIER_CARDS: Record<string, ModifierCard> = {
     summary: 'Tốc độ chạy +15% & thưởng +30 xu cuối ngày',
     risk: 'Giảm ma sát sàn (trượt quán tính 0.35s)',
     iceSlick: true,
+    punishing: true,
   },
   turbo_heat: {
     id: 'turbo_heat',
@@ -86,6 +96,7 @@ export const MODIFIER_CARDS: Record<string, ModifierCard> = {
     summary: 'Nấu/chiên/hấp nhanh hơn +35%',
     risk: 'Thời gian an toàn trước khi cháy giảm -30%',
     turboHeat: true,
+    punishing: true,
   },
   turbo_conveyor: {
     id: 'turbo_conveyor',
@@ -103,6 +114,53 @@ export const MODIFIER_CARDS: Record<string, ModifierCard> = {
     risk: 'Giá thiết bị cửa hàng tăng +15%',
     extraHeart: true,
     shopPriceMult: 1.15,
+    punishing: true,
+  },
+  easy_tip_boost: {
+    id: 'easy_tip_boost',
+    title: 'Khách Hào Phóng',
+    icon: 'coin',
+    summary: 'Khách trả thêm +40% tiền tip cho mọi món',
+    risk: 'Không có hình phạt',
+    tipBonusPct: 40,
+    friendlyOnly: true,
+  },
+  easy_fast_wash: {
+    id: 'easy_fast_wash',
+    title: 'Máy Rửa Chén Siêu Tốc',
+    icon: 'emote_drop',
+    summary: 'Rửa dĩa bẩn nhanh gấp đôi',
+    risk: 'Không có hình phạt',
+    washSpeedMult: 2.0,
+    friendlyOnly: true,
+  },
+  easy_fast_chop: {
+    id: 'easy_fast_chop',
+    title: 'Thớt Thái Siêu Tốc',
+    icon: 'wrench',
+    summary: 'Thái nguyên liệu nhanh hơn +50%',
+    risk: 'Không có hình phạt',
+    chopSpeedMult: 1.5,
+    friendlyOnly: true,
+  },
+  easy_fast_chef: {
+    id: 'easy_fast_chef',
+    title: 'Giày Chạy Siêu Nhanh',
+    icon: 'fastforward',
+    summary: 'Đầu bếp di chuyển nhanh hơn +20%',
+    risk: 'Không có hình phạt',
+    moveSpeedMult: 1.2,
+    friendlyOnly: true,
+  },
+  easy_heart_table: {
+    id: 'easy_heart_table',
+    title: 'Quán Ấm Áp (+2 Tim & +1 Bàn)',
+    icon: 'emote_heart',
+    summary: 'Hồi ngay +2 Tim Quán & tặng 1 Bàn Ăn mới',
+    risk: 'Thêm chỗ đón khách thú cưng',
+    extraHearts: 2,
+    grantTable: true,
+    friendlyOnly: true,
   },
 };
 
@@ -112,11 +170,14 @@ export function pickTwoRoguelikeCards(
   day: number,
   activeModifiers: string[],
   unlockedMenus: MenuId[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  difficulty: Difficulty = 'normal'
 ): string[] {
   const pool = MODIFIER_CARD_LIST.filter((c) => {
     if (activeModifiers.includes(c.id)) return false;
     if (c.unlocksMenu && unlockedMenus.includes(c.unlocksMenu)) return false;
+    if (difficulty === 'easy' && c.punishing) return false;
+    if (difficulty !== 'easy' && c.friendlyOnly) return false;
     return true;
   });
   if (pool.length <= 2) return pool.map((c) => c.id);

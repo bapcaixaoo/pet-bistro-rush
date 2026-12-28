@@ -19,7 +19,14 @@ export function getPatienceBarColor(ratio: number): string {
 export const OrderBubbleOverlay: React.FC = () => {
   const bubbles = useGameStore((s) => s.bubbles);
   const overlays = useGameStore((s) => s.stationOverlays);
-  if (bubbles.length === 0 && overlays.length === 0) return null;
+  const contextPrompt = useGameStore((s) => s.contextPrompt);
+  const showRecipeHints = useGameStore((s) => s.showRecipeHints);
+  const snapshot = useGameStore((s) => s.snapshot);
+
+  const showMiniChain =
+    showRecipeHints && (snapshot?.difficulty === 'easy' || snapshot?.mode === 'tutorial');
+
+  if (bubbles.length === 0 && overlays.length === 0 && !contextPrompt) return null;
 
   return (
     <div className="order-layer">
@@ -27,11 +34,12 @@ export const OrderBubbleOverlay: React.FC = () => {
         const pct = Math.round(ov.progress * 100);
         const isFire = ov.kind === 'fire';
         const isBurn = ov.kind === 'burn';
+        const isReady = ov.kind === 'ready';
         const isDirty = ov.kind === 'dirty';
         const barColor =
           ov.kind === 'chop'
             ? '#2dd4bf'
-            : ov.kind === 'cook'
+            : ov.kind === 'cook' || isReady
             ? '#fbbf24'
             : ov.kind === 'wash'
             ? '#38bdf8'
@@ -42,16 +50,17 @@ export const OrderBubbleOverlay: React.FC = () => {
         return (
           <div
             key={ov.id}
-            className={`station-overlay ${isFire ? 'fire' : ''} ${isBurn ? 'burn' : ''} ${isDirty ? 'dirty' : ''}`}
+            className={`station-overlay ${isFire ? 'fire' : ''} ${isBurn ? 'burn' : ''} ${isReady ? 'ready' : ''} ${isDirty ? 'dirty' : ''}`}
             style={{ left: ov.screenX, top: ov.screenY }}
           >
             <div className="station-overlay-label">
               {isFire && <GameIcon name="fire" size={12} className="icon-tint-light" />}
               {isBurn && <GameIcon name="warning" size={12} className="icon-tint-amber" />}
+              {isReady && <GameIcon name="emote_star" size={12} />}
               {isDirty && <GameIcon name="emote_drop" size={12} />}
               <span>{ov.label}</span>
             </div>
-            {!isFire && !isDirty && (
+            {!isFire && !isDirty && !isReady && (
               <div className="station-bar">
                 <div className="station-bar-fill" style={{ width: `${pct}%`, background: barColor }} />
               </div>
@@ -60,12 +69,22 @@ export const OrderBubbleOverlay: React.FC = () => {
         );
       })}
 
+      {contextPrompt && (
+        <div
+          className="context-key-pill"
+          style={{ left: contextPrompt.screenX, top: contextPrompt.screenY }}
+        >
+          <span className="key-cap">{contextPrompt.keyCap}</span>
+          <span>{contextPrompt.label}</span>
+        </div>
+      )}
+
       {bubbles.map((b) => {
         const ratio = Math.max(0, Math.min(1, b.patienceRatio));
         const pct = Math.round(ratio * 100);
-        const color = getPatienceBarColor(ratio);
-        const isUrgent = b.patienceRemaining < 15;
-        const isWarn = !isUrgent && ratio < 0.5;
+        const color = b.frozenPatience ? '#38bdf8' : getPatienceBarColor(ratio);
+        const isUrgent = !b.frozenPatience && b.patienceRemaining < 15;
+        const isWarn = !b.frozenPatience && !isUrgent && ratio < 0.5;
         return (
           <div
             key={b.id}
@@ -76,15 +95,36 @@ export const OrderBubbleOverlay: React.FC = () => {
               {b.isVip && <GameIcon name="crown_a" size={13} className="icon-tint-gold" />}
               <span>{b.label}</span>
             </div>
-            {b.ingredients.length > 0 && (
-              <div className="order-ings">{b.ingredients.join(' + ')}</div>
+            {showMiniChain && b.recipeSteps.length > 0 ? (
+              <div className="recipe-mini-chain">
+                {b.recipeSteps.map((st, idx) => (
+                  <React.Fragment key={`${b.id}_${idx}`}>
+                    <span className="recipe-mini-chip">
+                      <GameIcon name={st.icon} size={10} className="icon-tint-sky" />
+                      <span>{st.label}</span>
+                    </span>
+                    <GameIcon name="direction_e" size={8} className="icon-tint-light" />
+                  </React.Fragment>
+                ))}
+                <span className="recipe-mini-chip final">
+                  <GameIcon name="checkmark" size={10} className="icon-tint-mint" />
+                  <span>Dĩa</span>
+                </span>
+              </div>
+            ) : (
+              b.ingredients.length > 0 && (
+                <div className="order-ings">{b.ingredients.join(' + ')}</div>
+              )
             )}
             <div className="patience-row">
               <div className="patience-track">
-                <div className="patience-fill" style={{ width: `${pct}%`, background: color }} />
+                <div
+                  className="patience-fill"
+                  style={{ width: b.frozenPatience ? '100%' : `${pct}%`, background: color }}
+                />
               </div>
               <span className={`patience-time ${isUrgent ? 'urgent' : ''}`}>
-                {formatPatienceTime(b.patienceRemaining)}
+                {b.frozenPatience ? 'Tập sự' : formatPatienceTime(b.patienceRemaining)}
               </span>
             </div>
           </div>

@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import type { Difficulty, Direction, GameMode, SideId, SimSnapshot } from '@pet-bistro/shared';
 
+export interface RecipeStepHint {
+  icon: string;
+  label: string;
+}
+
 export interface ProjectedBubble {
   id: string;
   screenX: number;
@@ -8,10 +13,12 @@ export interface ProjectedBubble {
   dishId: string;
   label: string;
   ingredients: string[];
+  recipeSteps: RecipeStepHint[];
   patienceRatio: number;
   patienceRemaining: number;
   maxPatience: number;
   isVip: boolean;
+  frozenPatience?: boolean;
 }
 
 export interface StationOverlay {
@@ -19,8 +26,20 @@ export interface StationOverlay {
   screenX: number;
   screenY: number;
   progress: number;
-  kind: 'chop' | 'cook' | 'burn' | 'wash' | 'fire' | 'extinguish' | 'dirty';
+  kind: 'chop' | 'cook' | 'burn' | 'ready' | 'wash' | 'fire' | 'extinguish' | 'dirty';
   label?: string;
+}
+
+export interface ContextPrompt {
+  screenX: number;
+  screenY: number;
+  keyCap: string;
+  label: string;
+}
+
+export interface PraiseToast {
+  id: number;
+  text: string;
 }
 
 export interface LocalRecord {
@@ -32,22 +51,27 @@ export interface LocalRecord {
 const AUDIO_PREF_KEY = 'pet_bistro_audio_muted';
 const RECORD_KEY = 'pet_bistro_record_v1';
 const SESSION_TOKEN_KEY = 'pet_bistro_session_token';
-const INTRO_SEEN_KEY = 'pet_bistro_intro_seen_v1';
+const INTRO_SEEN_KEY = 'pbr_intro_seen_v2';
+const TUTORIAL_DONE_KEY = 'pbr_tutorial_done_v1';
+const NO_FAIL_KEY = 'pbr_no_fail_mode_v1';
+const RECIPE_HINTS_KEY = 'pbr_recipe_hints_v1';
 
-function loadIntroSeen(): boolean {
+function loadBool(key: string, fallback: boolean): boolean {
   try {
-    return localStorage.getItem(INTRO_SEEN_KEY) === '1';
+    const val = localStorage.getItem(key);
+    if (val === null) return fallback;
+    return val === '1';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
+function loadIntroSeen(): boolean {
+  return loadBool(INTRO_SEEN_KEY, false);
+}
+
 function loadMuted(): boolean {
-  try {
-    return localStorage.getItem(AUDIO_PREF_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return loadBool(AUDIO_PREF_KEY, false);
 }
 
 function loadRecord(): LocalRecord {
@@ -70,6 +94,10 @@ export interface GameStoreState {
   mySide: SideId;
   selectedMode: GameMode;
   selectedDifficulty: Difficulty;
+  noFailMode: boolean;
+  lightSabotage: boolean;
+  tutorialDone: boolean;
+  showRecipeHints: boolean;
   recipeBookOpen: boolean;
   pauseMenuOpen: boolean;
   introOpen: boolean;
@@ -81,12 +109,19 @@ export interface GameStoreState {
   nightRotateDir: Direction;
   bubbles: ProjectedBubble[];
   stationOverlays: StationOverlay[];
+  contextPrompt: ContextPrompt | null;
+  praiseToast: PraiseToast | null;
+  tutorialFlash: boolean;
   record: LocalRecord;
 
   setSnapshot: (snap: SimSnapshot | null) => void;
   setConnection: (status: GameStoreState['connectionStatus'], msg?: string) => void;
   setRoomInfo: (roomId: string, token: string | null, chefIndex: number, side: SideId) => void;
   setSelection: (mode: GameMode, difficulty: Difficulty) => void;
+  setNoFailMode: (val: boolean) => void;
+  setLightSabotage: (val: boolean) => void;
+  markTutorialDone: () => void;
+  toggleRecipeHints: () => void;
   setRecipeBookOpen: (open: boolean) => void;
   setPauseMenuOpen: (open: boolean) => void;
   setIntroOpen: (open: boolean) => void;
@@ -98,11 +133,17 @@ export interface GameStoreState {
   cycleNightDir: () => void;
   setBubbles: (bubbles: ProjectedBubble[]) => void;
   setStationOverlays: (overlays: StationOverlay[]) => void;
+  setContextPrompt: (prompt: ContextPrompt | null) => void;
+  showPraise: (text: string) => void;
+  triggerTutorialFlash: () => void;
   saveRecordIfBetter: (day: number, tip: number, combo: number) => void;
   resetMatchState: () => void;
 }
 
 const DIRS: Direction[] = ['N', 'E', 'S', 'W'];
+let praiseCounter = 1;
+let praiseTimer: ReturnType<typeof setTimeout> | null = null;
+let flashTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useGameStore = create<GameStoreState>((set, get) => ({
   snapshot: null,
@@ -119,7 +160,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   chefIndex: 0,
   mySide: 0,
   selectedMode: 'solo',
-  selectedDifficulty: 'normal',
+  selectedDifficulty: 'easy',
+  noFailMode: loadBool(NO_FAIL_KEY, false),
+  lightSabotage: false,
+  tutorialDone: loadBool(TUTORIAL_DONE_KEY, false),
+  showRecipeHints: loadBool(RECIPE_HINTS_KEY, true),
   recipeBookOpen: false,
   pauseMenuOpen: false,
   introOpen: false,
@@ -131,6 +176,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   nightRotateDir: 'E',
   bubbles: [],
   stationOverlays: [],
+  contextPrompt: null,
+  praiseToast: null,
+  tutorialFlash: false,
   record: loadRecord(),
 
   setSnapshot: (snapshot) => set({ snapshot }),
@@ -145,6 +193,32 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({ roomId, sessionToken, chefIndex, mySide });
   },
   setSelection: (selectedMode, selectedDifficulty) => set({ selectedMode, selectedDifficulty }),
+  setNoFailMode: (noFailMode) => {
+    try {
+      localStorage.setItem(NO_FAIL_KEY, noFailMode ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ noFailMode });
+  },
+  setLightSabotage: (lightSabotage) => set({ lightSabotage }),
+  markTutorialDone: () => {
+    try {
+      localStorage.setItem(TUTORIAL_DONE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    set({ tutorialDone: true });
+  },
+  toggleRecipeHints: () => {
+    const next = !get().showRecipeHints;
+    try {
+      localStorage.setItem(RECIPE_HINTS_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ showRecipeHints: next });
+  },
   setRecipeBookOpen: (recipeBookOpen) => set({ recipeBookOpen }),
   setPauseMenuOpen: (pauseMenuOpen) => set({ pauseMenuOpen }),
   setIntroOpen: (introOpen) => set({ introOpen }),
@@ -174,6 +248,23 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
   setBubbles: (bubbles) => set({ bubbles }),
   setStationOverlays: (stationOverlays) => set({ stationOverlays }),
+  setContextPrompt: (contextPrompt) => set({ contextPrompt }),
+  showPraise: (text) => {
+    if (praiseTimer) clearTimeout(praiseTimer);
+    set({ praiseToast: { id: praiseCounter++, text } });
+    praiseTimer = setTimeout(() => {
+      set({ praiseToast: null });
+      praiseTimer = null;
+    }, 1800);
+  },
+  triggerTutorialFlash: () => {
+    if (flashTimer) clearTimeout(flashTimer);
+    set({ tutorialFlash: true });
+    flashTimer = setTimeout(() => {
+      set({ tutorialFlash: false });
+      flashTimer = null;
+    }, 550);
+  },
   saveRecordIfBetter: (day, tip, combo) => {
     const cur = get().record;
     const next: LocalRecord = {
@@ -198,5 +289,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pauseMenuOpen: false,
       bubbles: [],
       stationOverlays: [],
+      contextPrompt: null,
+      praiseToast: null,
+      tutorialFlash: false,
     }),
 }));

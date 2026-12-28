@@ -7,6 +7,7 @@ import {
   type ServerMsg,
   type SideId,
   type SimEvent,
+  type SimOptions,
   type SimSnapshot,
 } from '@pet-bistro/shared';
 import { useGameStore } from '../store/gameStore';
@@ -30,10 +31,10 @@ export class GameClient {
     this.localPaused = paused;
   }
 
-  public startLocal(mode: GameMode, difficulty: Difficulty): void {
+  public startLocal(mode: GameMode, difficulty: Difficulty, options?: SimOptions): void {
     this.disconnect();
     this.localPaused = false;
-    const sim = new KitchenSim(mode, difficulty);
+    const sim = new KitchenSim(mode, difficulty, Math.random, options);
     this.localSim = sim;
     useGameStore.getState().setConnection('local', '');
     useGameStore.getState().setRoomInfo('LOCAL', null, 0, 0);
@@ -70,7 +71,12 @@ export class GameClient {
     }
   }
 
-  public async connectOnline(roomId: string, mode: GameMode, difficulty: Difficulty): Promise<void> {
+  public async connectOnline(
+    roomId: string,
+    mode: GameMode,
+    difficulty: Difficulty,
+    options?: SimOptions
+  ): Promise<void> {
     this.disconnect();
     const store = useGameStore.getState();
     store.setConnection('waking', 'Đang đánh thức máy chủ...');
@@ -97,6 +103,9 @@ export class GameClient {
         sessionToken: useGameStore.getState().sessionToken ?? undefined,
         mode,
         difficulty,
+        noFailMode: options?.noFailMode,
+        lightSabotage: options?.lightSabotage,
+        tutorialCoop: options?.tutorialCoop,
       };
       ws.send(JSON.stringify(msg));
     };
@@ -144,11 +153,67 @@ export class GameClient {
   }): void {
     if (this.localSim) {
       const chefIdx =
-        this.localSim.mode === 'solo' ? this.localSim.activeSoloChefIndex : useGameStore.getState().chefIndex;
+        this.localSim.mode === 'solo' || this.localSim.mode === 'tutorial'
+          ? this.localSim.activeSoloChefIndex
+          : useGameStore.getState().chefIndex;
       this.localSim.setChefInput(chefIdx, inp);
       return;
     }
     this.sendWs({ type: 'input', ...inp });
+  }
+
+  public finishEarly(): void {
+    if (this.localSim) {
+      this.localSim.finishDayEarly();
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
+      useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      this.syncLocalTimer();
+      return;
+    }
+    this.sendWs({ type: 'finish_early' });
+  }
+
+  public setOptions(opts: Pick<SimOptions, 'noFailMode' | 'lightSabotage'>): void {
+    if (this.localSim) {
+      this.localSim.setOptions(opts);
+      useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      return;
+    }
+    this.sendWs({ type: 'set_options', ...opts });
+  }
+
+  public tutorialSkipStep(): void {
+    if (this.localSim) {
+      this.localSim.tutorialSkipStep();
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
+      useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      this.syncLocalTimer();
+      return;
+    }
+    this.sendWs({ type: 'tutorial_skip_step' });
+  }
+
+  public tutorialResetStep(): void {
+    if (this.localSim) {
+      this.localSim.tutorialResetCurrentStep();
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
+      useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      this.syncLocalTimer();
+      return;
+    }
+    this.sendWs({ type: 'tutorial_reset_step' });
+  }
+
+  public tutorialSkipAll(nextMode: GameMode, nextDifficulty: Difficulty): void {
+    if (this.localSim) {
+      this.localSim.tutorialSkipAll(nextMode, nextDifficulty);
+      const res = this.localSim.startDay();
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
+      useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      if (res.valid) this.syncLocalTimer();
+      return;
+    }
+    this.sendWs({ type: 'tutorial_skip_all', nextMode, nextDifficulty });
   }
 
   public startDay(): void {
@@ -165,6 +230,7 @@ export class GameClient {
   public swapSolo(): void {
     if (this.localSim) {
       this.localSim.swapSoloChef();
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
       useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
       return;
     }
@@ -215,6 +281,7 @@ export class GameClient {
       this.localSim.buyAndPlaceBlueprint(side, offerId, x, y, dir);
       if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
       useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      this.syncLocalTimer();
       return;
     }
     this.sendWs({ type: 'night_buy', side, offerId, x, y, dir });
@@ -223,7 +290,9 @@ export class GameClient {
   public nightRotate(side: SideId, x: number, y: number): void {
     if (this.localSim) {
       this.localSim.rotateStationAt(side, x, y);
+      if (this.localSim.events.length > 0) this.onEvents(this.localSim.events);
       useGameStore.getState().setSnapshot(this.localSim.getSnapshot());
+      this.syncLocalTimer();
       return;
     }
     this.sendWs({ type: 'night_rotate', side, x, y });

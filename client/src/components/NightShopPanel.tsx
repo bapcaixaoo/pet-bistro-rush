@@ -26,6 +26,46 @@ export const NightShopPanel: React.FC<NightShopPanelProps> = ({
 
   if (!snapshot || snapshot.phase !== 'night') return null;
   const sideState = snapshot.sides[mySide] ?? snapshot.sides[0];
+  const isTutorial = snapshot.mode === 'tutorial';
+
+  if (isTutorial) {
+    return (
+      <div className="night-dock tutorial-night-dock">
+        <div className="night-row">
+          <div className="shop-cards">
+            {sideState.shopOffers.map((offer) => {
+              const bp = SHOP_BLUEPRINTS[offer.blueprintId];
+              if (!bp) return null;
+              const isSelected = selectedOfferId === offer.offerId;
+              return (
+                <button
+                  key={offer.offerId}
+                  disabled={offer.purchased || sideState.coins < offer.price}
+                  className={`shop-card ${isSelected ? 'selected' : ''} ${offer.purchased ? 'bought' : ''}`}
+                  onClick={() => setSelectedOffer(isSelected ? null : offer.offerId)}
+                >
+                  <GameIcon name={bp.icon} size={22} className="icon-tint-sky" />
+                  <div style={{ textAlign: 'left' }}>
+                    <div style={{ fontSize: 12, fontWeight: 800 }}>{bp.label}</div>
+                    <div style={{ fontSize: 11, color: 'var(--ui-coin)', fontWeight: 700 }}>{offer.price} xu</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="btn-secondary" onClick={cycleNightDir} title="Đổi hướng đặt (R)">
+              <GameIcon name={`direction_${nightRotateDir.toLowerCase()}`} size={16} className="icon-tint-sky" />
+              Xoay [R]: {nightRotateDir}
+            </button>
+          </div>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--ui-text-muted)', textAlign: 'center' }}>
+          Chọn Băng Chuyền, xoay hướng Đông (E) bằng phím R rồi bấm vào ô sáng màu vàng trên sàn!
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="night-dock">

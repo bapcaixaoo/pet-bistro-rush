@@ -1,10 +1,15 @@
 import type { Difficulty, Direction, GameMode, SideId, SimSnapshot } from './types.js';
 
 export type ClientMsg =
-  | { type: 'join_room'; roomId: string; sessionToken?: string; name?: string; mode?: GameMode; difficulty?: Difficulty }
-  | { type: 'set_mode'; mode: GameMode; difficulty: Difficulty }
+  | { type: 'join_room'; roomId: string; sessionToken?: string; name?: string; mode?: GameMode; difficulty?: Difficulty; noFailMode?: boolean; lightSabotage?: boolean; tutorialCoop?: boolean }
+  | { type: 'set_mode'; mode: GameMode; difficulty: Difficulty; noFailMode?: boolean; lightSabotage?: boolean; tutorialCoop?: boolean }
+  | { type: 'set_options'; noFailMode?: boolean; lightSabotage?: boolean }
   | { type: 'set_skin'; skin: string }
   | { type: 'start_day' }
+  | { type: 'finish_early' }
+  | { type: 'tutorial_skip_step' }
+  | { type: 'tutorial_reset_step' }
+  | { type: 'tutorial_skip_all'; nextMode?: GameMode; nextDifficulty?: Difficulty }
   | { type: 'input'; mx: number; my: number; interactPressed?: boolean; interactHeld?: boolean; throwPressed?: boolean; dashPressed?: boolean }
   | { type: 'swap_solo' }
   | { type: 'proceed_summary' }

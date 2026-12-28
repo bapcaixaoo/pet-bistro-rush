@@ -14,7 +14,10 @@ import { RoguelikeCardModal } from './components/RoguelikeCardModal';
 import { RecipeBookModal } from './components/RecipeBookModal';
 import { SummaryAndEsportsModal } from './components/SummaryAndEsportsModal';
 import { IntroGuideModal } from './components/IntroGuideModal';
+import { TutorialHudCard } from './components/TutorialHudCard';
 import { GameIcon } from './components/GameIcon';
+
+const PRAISE_LINES = ['Ngon tuyệt!', 'Khách thích quá!', 'Tuyệt vời!', 'Đầu bếp siêu đẳng!'];
 
 export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -107,6 +110,20 @@ export const App: React.FC = () => {
 
     const client = new GameClient((events) => {
       audio.handleSimEvents(events);
+      const st = useGameStore.getState();
+      for (const ev of events) {
+        if (ev.type === 'tutorial_step_done') {
+          st.triggerTutorialFlash();
+        } else if (ev.type === 'tutorial_complete') {
+          st.markTutorialDone();
+        } else if (st.snapshot?.difficulty === 'easy') {
+          if (ev.type === 'serve') {
+            st.showPraise(PRAISE_LINES[Math.floor(Math.random() * PRAISE_LINES.length)]);
+          } else if (ev.type === 'day_end') {
+            st.showPraise('Xong ca rồi! Lên ngày mới thôi!');
+          }
+        }
+      }
     });
     clientRef.current = client;
 
@@ -114,6 +131,7 @@ export const App: React.FC = () => {
       const scene = new BistroScene(canvasRef.current, {
         onBubblesUpdate: (bubbles) => useGameStore.getState().setBubbles(bubbles),
         onStationOverlaysUpdate: (overlays) => useGameStore.getState().setStationOverlays(overlays),
+        onContextPromptUpdate: (prompt) => useGameStore.getState().setContextPrompt(prompt),
         onTileClick: (tx, ty) => {
           const st = useGameStore.getState();
           const snap = st.snapshot;
@@ -228,18 +246,47 @@ export const App: React.FC = () => {
   const handleStartLocal = (mode: Parameters<GameClient['startLocal']>[0], diff: Parameters<GameClient['startLocal']>[1]) => {
     audioRef.current?.unlock();
     void audioRef.current?.playBgm(mode === 'versus' ? 'bgm_rush_hour' : 'bgm_bistro_day');
-    clientRef.current?.startLocal(mode, diff);
-    if (!useGameStore.getState().introSeen) {
-      useGameStore.getState().setIntroOpen(true);
+    const st = useGameStore.getState();
+    clientRef.current?.startLocal(mode, diff, {
+      noFailMode: st.noFailMode,
+      lightSabotage: st.lightSabotage,
+    });
+    if (!st.introSeen) {
+      st.setIntroOpen(true);
     } else {
       clientRef.current?.startDay();
     }
   };
 
+  const handleStartTutorial = () => {
+    audioRef.current?.unlock();
+    void audioRef.current?.playBgm('bgm_bistro_day');
+    const st = useGameStore.getState();
+    st.markIntroSeen();
+    st.setIntroOpen(false);
+    st.setPauseMenuOpen(false);
+    sceneRef.current?.disposeMatch();
+    clientRef.current?.startLocal('tutorial', 'easy', { noFailMode: true });
+    clientRef.current?.startDay();
+  };
+
+  const handleStartDay1FromTutorial = () => {
+    const st = useGameStore.getState();
+    const targetMode = st.selectedMode === 'tutorial' ? 'solo' : st.selectedMode;
+    const targetDiff = st.selectedDifficulty;
+    sceneRef.current?.disposeMatch();
+    st.resetMatchState();
+    clientRef.current?.tutorialSkipAll(targetMode, targetDiff);
+  };
+
   const handleStartOnline = (roomId: string, mode: Parameters<GameClient['startLocal']>[0], diff: Parameters<GameClient['startLocal']>[1]) => {
     audioRef.current?.unlock();
     void audioRef.current?.playBgm(mode === 'versus' ? 'bgm_rush_hour' : 'bgm_bistro_day');
-    void clientRef.current?.connectOnline(roomId, mode, diff);
+    const st = useGameStore.getState();
+    void clientRef.current?.connectOnline(roomId, mode, diff, {
+      noFailMode: st.noFailMode,
+      lightSabotage: st.lightSabotage,
+    });
   };
 
   const handleBackLobby = () => {
@@ -274,6 +321,16 @@ export const App: React.FC = () => {
           onOpenPause={() =>
             useGameStore.getState().setPauseMenuOpen(!useGameStore.getState().pauseMenuOpen)
           }
+          onFinishEarly={() => clientRef.current?.finishEarly()}
+        />
+      )}
+
+      {snapshot && snapshot.mode === 'tutorial' && (
+        <TutorialHudCard
+          onResetStep={() => clientRef.current?.tutorialResetStep()}
+          onSkipStep={() => clientRef.current?.tutorialSkipStep()}
+          onSkipAll={handleStartDay1FromTutorial}
+          onReplayTutorial={handleStartTutorial}
         />
       )}
 
@@ -305,6 +362,7 @@ export const App: React.FC = () => {
       {!snapshot && (
         <LobbyScreen
           onStartLocal={handleStartLocal}
+          onStartTutorial={handleStartTutorial}
           onStartOnline={handleStartOnline}
           onOpenIntro={() => useGameStore.getState().setIntroOpen(true)}
         />
@@ -392,7 +450,7 @@ export const App: React.FC = () => {
 
       <RecipeBookModal onClose={() => useGameStore.getState().setRecipeBookOpen(false)} />
 
-      {introOpen && <IntroGuideModal onClose={handleCloseIntro} />}
+      {introOpen && <IntroGuideModal onClose={handleCloseIntro} onStartTutorial={handleStartTutorial} />}
 
       {pauseMenuOpen && (
         <div className="overlay-backdrop" onClick={() => useGameStore.getState().setPauseMenuOpen(false)}>

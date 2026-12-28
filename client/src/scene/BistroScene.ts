@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  computeThrowTarget,
   DISHES,
-  DIR_DELTA,
   findBestInteractStation,
+  getInteractRange,
   getItemGlb,
   getItemLabel,
   getStoveAppliance,
+  INGREDIENTS,
   isStoveType,
+  isThrowableItem,
+  THROW_CONE_DEG_EASY,
+  THROW_CONE_DEG_NORMAL,
   tileKey,
   type Chef,
   type Direction,
@@ -16,6 +21,7 @@ import {
   type Station,
 } from '@pet-bistro/shared';
 import { AssetLoader } from './AssetLoader';
+import { TutorialGuide3D } from './TutorialGuide3D';
 import { Vfx3DEngine } from './Vfx3DEngine';
 import {
   BOARD_TOP_Y,
@@ -39,7 +45,7 @@ import {
   type AssetScaleRule,
   type NormalizedTransformResult,
 } from '../engine/assetScale';
-import type { ProjectedBubble, StationOverlay } from '../store/gameStore';
+import type { ContextPrompt, ProjectedBubble, RecipeStepHint, StationOverlay } from '../store/gameStore';
 
 const DIR_ANGLE: Record<Direction, number> = {
   N: Math.PI,
@@ -99,6 +105,7 @@ export interface BistroSceneCallbacks {
   onTileClick: (x: number, y: number) => void;
   onBubblesUpdate: (bubbles: ProjectedBubble[]) => void;
   onStationOverlaysUpdate?: (overlays: StationOverlay[]) => void;
+  onContextPromptUpdate?: (prompt: ContextPrompt | null) => void;
 }
 
 export class BistroScene {
@@ -113,6 +120,7 @@ export class BistroScene {
   private fillLight: THREE.DirectionalLight;
   private assetLoader = new AssetLoader();
   private vfx: Vfx3DEngine;
+  private tutorialGuide: TutorialGuide3D;
   private callbacks: BistroSceneCallbacks;
 
   private floorGroup = new THREE.Group();
@@ -289,6 +297,7 @@ export class BistroScene {
     }
 
     this.vfx = new Vfx3DEngine(this.scene);
+    this.tutorialGuide = new TutorialGuide3D(this.scene);
 
     this.boundResize = () => this.handleResize();
     this.boundPointerDown = (e) => this.handlePointerDown(e);
@@ -506,7 +515,8 @@ export class BistroScene {
         }
       }
 
-      // Live fire & smoke VFX
+      // Live fire & smoke VFX (gentle simmering steam instead of red alarm in Easy mode)
+      const isEasyMode = this.snapshot?.difficulty === 'easy';
       if (st.onFire && Math.random() < 0.08) {
         this.vfx.spawn(
           'ground_flames',
@@ -518,14 +528,15 @@ export class BistroScene {
           0.65
         );
       } else if (st.overheatAlert && Math.random() < 0.06) {
+        const fxId = isEasyMode ? 'quench_steam' : 'alarm_beacon';
         this.vfx.spawn(
-          'alarm_beacon',
+          fxId,
           st.x + 0.5,
-          COUNTER_TOP_Y + 0.65 * TILE_SIZE,
+          COUNTER_TOP_Y + (isEasyMode ? 0.35 : 0.65) * TILE_SIZE,
           st.y + 0.5,
-          getVfxScale('alarm_beacon', TILE_SIZE),
-          0.15,
-          0.5
+          getVfxScale(fxId, TILE_SIZE),
+          isEasyMode ? 0.25 : 0.15,
+          0.55
         );
       }
     }
@@ -1012,6 +1023,14 @@ export class BistroScene {
         case 'customer_leave':
           this.vfx.spawn('emote_alert', ev.x, 1.4 * TILE_SIZE, ev.y, getVfxScale('emote_alert', TILE_SIZE), 0.35);
           break;
+        case 'tutorial_step_done':
+          this.vfx.spawn('craft_complete', ev.x, 1.3 * TILE_SIZE, ev.y, getVfxScale('craft_complete', TILE_SIZE), 0.35);
+          break;
+        case 'tutorial_complete':
+          this.vfx.spawn('holy_nova', ev.x, 1.5 * TILE_SIZE, ev.y, getVfxScale('holy_nova', TILE_SIZE), 0.1);
+          this.vfx.spawn('firework_burst', ev.x, 1.9 * TILE_SIZE, ev.y, getVfxScale('firework_burst', TILE_SIZE), 0.2);
+          this.spawnCoinFountain(ev.x, 1.8 * TILE_SIZE, ev.y, 18);
+          break;
         case 'victory':
           this.vfx.spawn('holy_nova', ev.x, 1.5 * TILE_SIZE, ev.y, getVfxScale('holy_nova', TILE_SIZE), 0.1);
           this.spawnCoinFountain(ev.x, 1.8 * TILE_SIZE, ev.y, 18);
@@ -1118,7 +1137,10 @@ export class BistroScene {
           const ent = this.customerEntities.get(cu.id);
           if (!ent) continue;
           const urgentShake =
-            cu.state === 'seated' && cu.patience < 15
+            cu.state === 'seated' &&
+            cu.patience < 15 &&
+            this.snapshot.difficulty !== 'easy' &&
+            this.snapshot.mode !== 'tutorial'
               ? Math.sin(this.animTime * 28) * 0.025
               : 0;
           ent.group.position.x += (ent.targetX + urgentShake - ent.group.position.x) * lerpFactor;
@@ -1140,53 +1162,60 @@ export class BistroScene {
           }
         }
 
-        // Diegetic nearest-station glow ring + parabolic throw arc (Creative Polish #3)
+        // Diegetic nearest-station glow ring + smart throw lock arc (computeThrowTarget)
         const activeChef = this.snapshot.chefs[this.activeChefIndex];
+        const interactRange = getInteractRange(this.snapshot.difficulty, this.snapshot.mode);
+        let nearStation: Station | null = null;
         if (this.snapshot.phase === 'day' && activeChef) {
-          const near = findBestInteractStation(activeChef, this.cachedStationMap, 1.5);
-          if (near) {
+          nearStation = findBestInteractStation(activeChef, this.cachedStationMap, interactRange);
+          if (nearStation) {
             this.focusRing.visible = true;
-            this.focusRing.position.set(near.x + 0.5, 0.05, near.y + 0.5);
+            this.focusRing.position.set(nearStation.x + 0.5, 0.05, nearStation.y + 0.5);
             const s = 1 + Math.sin(this.animTime * 8) * 0.05;
             this.focusRing.scale.set(s, s, 1);
           } else {
             this.focusRing.visible = false;
           }
 
-          // Parabolic throw preview when holding throwable item
-          const canThrow =
-            activeChef.held &&
-            !['plate', 'bowl', 'pot', 'pan', 'steamer'].includes(activeChef.held.container ?? '');
+          // Smart parabolic throw preview when holding throwable item
+          const canThrow = isThrowableItem(activeChef.held);
           if (canThrow) {
-            const d = DIR_DELTA[activeChef.dir];
-            const tx = Math.max(0.5, Math.min(this.snapshot.width - 0.5, activeChef.x + d.dx * 3.0));
-            const tz = Math.max(0.5, Math.min(this.snapshot.height - 0.5, activeChef.y + d.dy * 3.0));
-            const landStation = this.cachedStationMap.get(tileKey(Math.floor(tx), Math.floor(tz)));
-            const hitsTeammate = this.snapshot.chefs.some(
-              (c) => c.id !== activeChef.id && Math.hypot(c.x - tx, c.y - tz) <= 1.1
+            const coneDeg =
+              this.snapshot.difficulty === 'easy' || this.snapshot.mode === 'tutorial'
+                ? THROW_CONE_DEG_EASY
+                : THROW_CONE_DEG_NORMAL;
+            const targetRes = computeThrowTarget(
+              activeChef,
+              this.snapshot.stations,
+              this.cachedStationMap,
+              this.snapshot.chefs,
+              { coneDeg, item: activeChef.held }
             );
-            const locksCustomerTable = landStation?.type === 'dining_table';
-            const locksStation =
-              !!landStation &&
-              (landStation.type === 'counter' ||
-                landStation.type === 'cutting_board' ||
-                landStation.type === 'cutting_pro' ||
-                isStoveType(landStation.type) ||
-                landStation.type === 'conveyor' ||
-                landStation.type === 'sink' ||
-                landStation.type === 'sink_pressure' ||
-                landStation.type === 'trash');
-            const previewColor = hitsTeammate || locksCustomerTable ? 0xfde047 : locksStation ? 0x2dd4bf : 0x38bdf8;
+            const tx = targetRes.targetX;
+            const tz = targetRes.targetY;
+            const landStation =
+              (targetRes.targetId
+                ? this.snapshot.stations.find((s) => s.id === targetRes.targetId)
+                : undefined) ?? this.cachedStationMap.get(tileKey(Math.floor(tx), Math.floor(tz)));
+            const previewColor =
+              targetRes.kind === 'teammate'
+                ? 0xfde047
+                : targetRes.kind === 'station'
+                ? 0x2dd4bf
+                : 0x38bdf8;
             const startY = HAND_OFFSET.y;
-            const endY = getStationLandingY(landStation, TILE_SIZE);
+            const endY = targetRes.kind === 'teammate' ? HAND_OFFSET.y : getStationLandingY(landStation, TILE_SIZE);
             this.catchRingMat.color.setHex(previewColor);
             this.arcDotMat.color.setHex(previewColor);
-            this.catchRing.visible = true;
+            this.catchRing.visible = targetRes.valid;
             this.catchRing.position.set(tx, endY + 0.03 * TILE_SIZE, tz);
+            const isAimStep = this.snapshot.tutorial?.stepId === 'aim_throw';
+            const ringScale = isAimStep ? 1.12 + Math.sin(this.animTime * 10) * 0.14 : 1.0;
+            this.catchRing.scale.set(ringScale, ringScale, 1);
             for (let i = 0; i < ARC_DOTS; i++) {
               const t = (i + 1) / (ARC_DOTS + 1);
               const dot = this.arcDots[i];
-              dot.visible = true;
+              dot.visible = targetRes.valid;
               dot.position.set(
                 activeChef.x + (tx - activeChef.x) * t,
                 startY + (endY - startY) * t + Math.sin(t * Math.PI) * 1.25 * TILE_SIZE,
@@ -1198,9 +1227,9 @@ export class BistroScene {
             for (let i = 0; i < ARC_DOTS; i++) this.arcDots[i].visible = false;
           }
 
-          // Day-1 10-second animated visual arrow guide (Creative Polish #4)
+          // Day-1 10-second animated visual arrow guide (skipped in Day 0 tutorial which has TutorialGuide3D)
           const elapsedDay = this.snapshot.dayDuration - this.snapshot.dayTimeRemaining;
-          if (this.snapshot.day === 1 && elapsedDay < 10 && !activeChef.held) {
+          if (this.snapshot.mode !== 'tutorial' && this.snapshot.day === 1 && elapsedDay < 10 && !activeChef.held) {
             this.dayOneArrow.visible = true;
             this.dayOneArrow.position.set(2.5, 1.9 + Math.sin(this.animTime * 6) * 0.2, 1.5);
           } else {
@@ -1212,6 +1241,9 @@ export class BistroScene {
           this.dayOneArrow.visible = false;
           for (let i = 0; i < ARC_DOTS; i++) this.arcDots[i].visible = false;
         }
+
+        // Tutorial 3D guide update (zero allocation)
+        this.tutorialGuide.update(this.snapshot, this.animTime, this.cachedStationMap);
       }
 
       this.shadowMesh.count = shadowIdx;
@@ -1261,6 +1293,13 @@ export class BistroScene {
           const dish = DISHES[cu.orderDishId];
           const maxPatience = Math.max(1, cu.maxPatience);
           const patienceRemaining = Math.max(0, cu.patience);
+          const recipeSteps: RecipeStepHint[] = (dish?.ingredients ?? []).map((id) => {
+            const def = INGREDIENTS[id];
+            let icon = 'card_add';
+            if (def?.cookTo || id.endsWith('_cooked') || id.includes('baked') || id === 'rice_ball') icon = 'fire';
+            else if (def?.chopTo || id.includes('slice') || id.includes('cut') || id.includes('half') || id === 'meat_patty') icon = 'wrench';
+            return { icon, label: getItemLabel(id) };
+          });
           out.push({
             id: cu.id,
             screenX: sx,
@@ -1268,16 +1307,51 @@ export class BistroScene {
             dishId: cu.orderDishId,
             label: dish?.label ?? cu.orderDishId,
             ingredients: (dish?.ingredients ?? []).map((id) => getItemLabel(id)),
+            recipeSteps,
             patienceRatio: Math.max(0, Math.min(1, patienceRemaining / maxPatience)),
             patienceRemaining,
             maxPatience,
             isVip: cu.isVip,
+            frozenPatience: this.snapshot.mode === 'tutorial',
           });
         }
         this.callbacks.onBubblesUpdate(out);
 
+        if (this.callbacks.onContextPromptUpdate) {
+          const activeChef = this.snapshot.chefs[this.activeChefIndex];
+          const near =
+            this.snapshot.phase === 'day' && activeChef
+              ? findBestInteractStation(activeChef, this.cachedStationMap, getInteractRange(this.snapshot.difficulty, this.snapshot.mode))
+              : null;
+          let prompt: ContextPrompt | null = null;
+          if (this.snapshot.phase === 'day' && activeChef && this.snapshot.tutorial?.stepId === 'aim_throw' && isThrowableItem(activeChef.held)) {
+            this.tmpVec2.set(activeChef.x, 1.55 * TILE_SIZE, activeChef.y).project(this.camera);
+            prompt = {
+              screenX: (this.tmpVec2.x * 0.5 + 0.5) * w,
+              screenY: (-this.tmpVec2.y * 0.5 + 0.5) * h,
+              keyCap: 'Q',
+              label: 'Ném',
+            };
+          } else if (near && activeChef) {
+            const label = this.getStationContextLabel(activeChef, near);
+            if (label) {
+              const entry = this.stationMeshes.get(near.id);
+              const py = (entry?.topBaseY ?? COUNTER_TOP_Y) + 0.62 * TILE_SIZE;
+              this.tmpVec2.set(near.x + 0.5, py, near.y + 0.5).project(this.camera);
+              prompt = {
+                screenX: (this.tmpVec2.x * 0.5 + 0.5) * w,
+                screenY: (-this.tmpVec2.y * 0.5 + 0.5) * h,
+                keyCap: 'E',
+                label,
+              };
+            }
+          }
+          this.callbacks.onContextPromptUpdate(prompt);
+        }
+
         if (this.callbacks.onStationOverlaysUpdate) {
           const overlays: StationOverlay[] = [];
+          const isEasyMode = this.snapshot.difficulty === 'easy' || this.snapshot.mode === 'tutorial';
           for (const st of this.snapshot.stations) {
             let kind: StationOverlay['kind'] | null = null;
             let progress = 0;
@@ -1288,7 +1362,11 @@ export class BistroScene {
               progress = st.progress > 0.01 ? Math.min(1, st.progress) : 1;
               label = st.progress > 0.01 ? 'Dập lửa' : 'CHÁY!';
             } else if (isStoveType(st.type) && st.item) {
-              if (st.burnProgress > 0.15) {
+              if (isEasyMode && st.item.state === 'cooked' && st.overheatAlert) {
+                kind = 'ready';
+                progress = 1;
+                label = 'Chín rồi!';
+              } else if (!isEasyMode && st.burnProgress > 0.15) {
                 kind = 'burn';
                 progress = Math.min(1, st.burnProgress);
                 label = 'Sắp cháy';
@@ -1343,7 +1421,46 @@ export class BistroScene {
     ent.placeholder = null;
   }
 
+  private getStationContextLabel(chef: Chef, st: Station): string | null {
+    if (st.onFire) return 'Dập lửa';
+    if (st.type === 'trash' && chef.held) return 'Bỏ rác';
+    if (st.type === 'crate') return chef.held?.container === 'plate' ? 'Ghép dĩa' : 'Lấy';
+    if (st.type === 'plate_rack') {
+      if (chef.held && !chef.held.container) return 'Ghép dĩa';
+      return !chef.held ? 'Lấy dĩa' : null;
+    }
+    if (st.type === 'sink' || st.type === 'sink_pressure') {
+      if (chef.held?.itemId === 'plate_dirty') return 'Rửa';
+      if (st.dirtyStack > 0) return 'Rửa';
+      return 'Lấy nước';
+    }
+    if (st.type === 'dining_table') {
+      if (st.item?.itemId === 'plate_dirty' && !chef.held) return 'Dọn dĩa';
+      if (chef.held && st.seatOccupiedBy && DISHES[chef.held.itemId]) return 'Giao';
+      return null;
+    }
+    if (st.type === 'cutting_board' || st.type === 'cutting_pro') {
+      if (chef.held && !st.item && INGREDIENTS[chef.held.itemId]?.chopTo) return 'Thái';
+      if (chef.held && st.item && (chef.held.container === 'plate' || st.item.container === 'plate')) return 'Ghép dĩa';
+      if (!chef.held && st.item) return 'Lấy';
+      return null;
+    }
+    if (isStoveType(st.type)) {
+      if (chef.held && !st.item && INGREDIENTS[chef.held.itemId]?.cookTo) return 'Nấu';
+      if (chef.held?.container === 'plate' && st.item?.state === 'cooked') return 'Ghép dĩa';
+      if (!chef.held && st.item) return 'Lấy';
+      return null;
+    }
+    if (st.type === 'counter' || st.type === 'conveyor') {
+      if (chef.held && st.item && (chef.held.container === 'plate' || st.item.container === 'plate')) return 'Ghép dĩa';
+      if (!chef.held && st.item) return 'Lấy';
+      if (chef.held && !st.item) return 'Đặt';
+    }
+    return null;
+  }
+
   public disposeMatch(): void {
+    this.tutorialGuide.clear();
     for (const ent of this.chefEntities.values()) {
       this.disposeEntity(ent);
       this.entityGroup.remove(ent.group);
@@ -1394,6 +1511,7 @@ export class BistroScene {
     }
     this.stationMeshes.clear();
     this.disposeMatch();
+    this.tutorialGuide.dispose();
     this.vfx.dispose();
     this.assetLoader.disposeAll();
     this.ringGeo.dispose();

@@ -118,7 +118,16 @@ wss.on('connection', (rawWs: WebSocket) => {
     }
 
     if (msg.type === 'join_room') {
-      const room = roomManager.getOrCreate(msg.roomId, msg.mode ?? 'coop', msg.difficulty ?? 'normal');
+      const room = roomManager.getOrCreate(
+        msg.roomId,
+        msg.mode ?? 'coop',
+        msg.difficulty ?? 'easy',
+        {
+          noFailMode: msg.noFailMode,
+          lightSabotage: msg.lightSabotage,
+          tutorialCoop: msg.tutorialCoop,
+        }
+      );
       if (!room) {
         ws.send(JSON.stringify({ type: 'error', message: 'Máy chủ đang đầy phòng, vui lòng thử lại sau.' }));
         return;

@@ -2,9 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   computeCustomerMaxPatience,
   CUSTOMER_URGENT_SECONDS,
+  getMaxConcurrentTables,
+  getShiftDurationSec,
   KitchenSim,
   MAX_SIM_DT,
+  MODIFIER_CARDS,
   PATIENCE_SCALE,
+  pickTwoRoguelikeCards,
   validateKitchenLayout,
 } from '@pet-bistro/shared';
 
@@ -183,11 +187,163 @@ describe('Kitchen Logic, Fire, Solo Tab, 1v1 Sabotage & BFS', () => {
     expect(res.blockedTiles.length).toBeGreaterThan(0);
   });
 
-  it('starts normal difficulty with 5 hearts and 80 coins', () => {
-    const sim = new KitchenSim('coop', 'normal');
+  it('starts normal difficulty with 3 hearts and easy (kid-friendly) with 8 hearts', () => {
+    const simNormal = new KitchenSim('coop', 'normal');
+    expect(simNormal.sides[0].hearts).toBe(3);
+    expect(simNormal.sides[0].maxHearts).toBe(3);
+    expect(simNormal.sides[0].coins).toBe(80);
+
+    const simEasy = new KitchenSim('coop', 'easy');
+    expect(simEasy.sides[0].hearts).toBe(8);
+    expect(simEasy.sides[0].maxHearts).toBe(8);
+    expect(simEasy.sides[0].coins).toBe(80);
+  });
+
+  it('scales shift duration progressively across Days 1-15+ and Endless caps', () => {
+    expect(getShiftDurationSec(1, 'easy')).toBe(120);
+    expect(getShiftDurationSec(2, 'easy')).toBe(120);
+    expect(getShiftDurationSec(3, 'easy')).toBe(150);
+    expect(getShiftDurationSec(5, 'easy')).toBe(150);
+    expect(getShiftDurationSec(6, 'easy')).toBe(180);
+    expect(getShiftDurationSec(9, 'easy')).toBe(180);
+    expect(getShiftDurationSec(10, 'easy')).toBe(210);
+    expect(getShiftDurationSec(12, 'easy')).toBe(210);
+    expect(getShiftDurationSec(13, 'easy')).toBe(240);
+    expect(getShiftDurationSec(15, 'easy')).toBe(240);
+    expect(getShiftDurationSec(18, 'easy')).toBe(255);
+    expect(getShiftDurationSec(40, 'easy')).toBe(300);
+    expect(getShiftDurationSec(1, 'easy', true)).toBe(135);
+
+    expect(getShiftDurationSec(1, 'normal')).toBe(90);
+    expect(getShiftDurationSec(3, 'normal')).toBe(110);
+    expect(getShiftDurationSec(6, 'normal')).toBe(135);
+    expect(getShiftDurationSec(10, 'normal')).toBe(160);
+    expect(getShiftDurationSec(13, 'normal')).toBe(180);
+    expect(getShiftDurationSec(15, 'normal')).toBe(180);
+    expect(getShiftDurationSec(18, 'normal')).toBe(190);
+    expect(getShiftDurationSec(40, 'normal')).toBe(210);
+    expect(getShiftDurationSec(1, 'normal', true)).toBe(105);
+  });
+
+  it('ends shift gently on timeout without deducting hearts for waiting customers, and supports early finish', () => {
+    const sim = new KitchenSim('coop', 'easy', () => 0.1);
+    sim.startDay();
+    const table = sim.stations.find((s) => s.type === 'dining_table')!;
+    sim.customers.push({
+      id: 'c_wait',
+      side: 0,
+      petModel: 'models/pets/animal_cat.glb',
+      isVip: false,
+      tableId: table.id,
+      x: table.x + 0.5,
+      y: table.y + 0.5,
+      targetX: table.x + 0.5,
+      targetY: table.y + 0.5,
+      state: 'seated',
+      orderDishId: 'burger',
+      patience: 200,
+      maxPatience: 272,
+      eatTimer: 5.0,
+    });
+    table.seatOccupiedBy = 'c_wait';
+    const heartsBefore = sim.sides[0].hearts;
+    sim.dayTimeRemaining = 0.05;
+    sim.step(0.1);
+    expect(sim.phase).toBe('summary');
+    expect(sim.sides[0].hearts).toBe(heartsBefore);
+
+    // Early finish when all planned quota is spawned & served
+    const simEarly = new KitchenSim('coop', 'easy', () => 0.1);
+    simEarly.startDay();
+    simEarly.sides[0].customersSpawnedToday = simEarly.sides[0].customersQuotaToday;
+    simEarly.customers = [];
+    simEarly.step(0.1);
+    expect(simEarly.canFinishEarly).toBe(true);
+    simEarly.finishDayEarly();
+    expect(simEarly.phase).toBe('summary');
+  });
+
+  it('prevents burn/fire in Easy mode for 90s after cooked while keeping Normal mode burn active', () => {
+    const simEasy = new KitchenSim('coop', 'easy', () => 0.1);
+    simEasy.startDay();
+    const easyStove = simEasy.stations.find((s) => s.type === 'stove_pan')!;
+    easyStove.item = { id: 'e_meat', itemId: 'meat_cooked', state: 'cooked' };
+    const heartsBefore = simEasy.sides[0].hearts;
+    for (let i = 0; i < 450; i++) {
+      simEasy.step(0.2);
+    }
+    expect(easyStove.item?.state).toBe('cooked');
+    expect(easyStove.onFire).toBe(false);
+    expect(easyStove.overheatAlert).toBe(true);
+    expect(simEasy.sides[0].hearts).toBe(heartsBefore);
+  });
+
+  it('heals +1 heart per day (+2 on Days 3/6/9/12, capped at 8) and respects noFailMode in Easy', () => {
+    const sim = new KitchenSim('coop', 'easy', () => 0.1, { noFailMode: true });
+    sim.startDay();
+    sim.sides[0].hearts = 4;
+    sim.day = 2;
+    sim.finishDay();
     expect(sim.sides[0].hearts).toBe(5);
-    expect(sim.sides[0].maxHearts).toBe(5);
-    expect(sim.sides[0].coins).toBe(80);
+
+    sim.day = 3;
+    sim.finishDay();
+    expect(sim.sides[0].hearts).toBe(7);
+
+    sim.day = 6;
+    sim.finishDay();
+    expect(sim.sides[0].hearts).toBe(8);
+
+    // noFailMode blocks Game Over at 1 heart
+    sim.phase = 'day';
+    sim.dayTimeRemaining = 60;
+    sim.sides[0].hearts = 1;
+    const table = sim.stations.find((s) => s.type === 'dining_table')!;
+    sim.customers.push({
+      id: 'c_nf',
+      side: 0,
+      petModel: 'models/pets/animal_cat.glb',
+      isVip: false,
+      tableId: table.id,
+      x: table.x + 0.5,
+      y: table.y + 0.5,
+      targetX: table.x + 0.5,
+      targetY: table.y + 0.5,
+      state: 'seated',
+      orderDishId: 'burger',
+      patience: 0.05,
+      maxPatience: 272,
+      eatTimer: 5.0,
+    });
+    table.seatOccupiedBy = 'c_nf';
+    sim.step(0.1);
+    expect(sim.sides[0].hearts).toBe(1);
+    expect(sim.phase).toBe('day');
+  });
+
+  it('excludes punishing roguelike cards from Easy pool and caps Easy concurrent tables <= 4', () => {
+    const punishing = ['ice_slick', 'turbo_heat', 'rush_hour', 'heart_blessing'];
+    for (let i = 0; i < 40; i++) {
+      const picks = pickTwoRoguelikeCards(6, [], ['burger', 'sushi'], Math.random, 'easy');
+      for (const id of picks) {
+        expect(punishing).not.toContain(id);
+        expect(MODIFIER_CARDS[id].punishing).toBeFalsy();
+      }
+    }
+    expect(getMaxConcurrentTables(1, 'easy', 'coop', 6)).toBe(2);
+    expect(getMaxConcurrentTables(5, 'easy', 'coop', 6)).toBe(3);
+    expect(getMaxConcurrentTables(15, 'easy', 'coop', 6)).toBe(4);
+  });
+
+  it('supports 2-way plate assembly from plate_rack with ready ingredient', () => {
+    const sim = new KitchenSim('coop', 'easy');
+    sim.startDay();
+    const chef = sim.chefs[0];
+    const rack = sim.stations.find((s) => s.type === 'plate_rack')!;
+    chef.held = { id: 'm_ready', itemId: 'meat_cooked', state: 'cooked' };
+    sim.handleInteractPress(chef, rack);
+    expect(chef.held?.container).toBe('plate');
+    expect(chef.held?.contents).toContain('meat_cooked');
   });
 
   it('supports direct crate-to-plate assembly for bread', () => {
@@ -228,6 +384,7 @@ describe('Kitchen Logic, Fire, Solo Tab, 1v1 Sabotage & BFS', () => {
 describe('Customer Patience x4 & Drain-Rate Audit', () => {
   it('quadruples maxPatience across coop/versus/solo and normal/vip without clamping to dayDuration', () => {
     expect(PATIENCE_SCALE).toBe(4);
+    expect(computeCustomerMaxPatience(1, 'coop', 'easy', false)).toBe(272);
     expect(computeCustomerMaxPatience(1, 'coop', 'normal', false)).toBe(272);
     expect(computeCustomerMaxPatience(1, 'coop', 'challenge', false)).toBe(272);
     expect(computeCustomerMaxPatience(1, 'coop', 'normal', true)).toBe(217.6);
