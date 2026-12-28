@@ -1,0 +1,22 @@
+{
+  "name": "@pet-bistro/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node --max-old-space-size=384 dist/index.js"
+  },
+  "dependencies": {
+    "@pet-bistro/shared": "1.0.0",
+    "compression": "^1.7.5",
+    "express": "^4.21.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.7.5",
+    "@types/express": "^5.0.0",
+    "@types/ws": "^8.5.13"
+  }
+}

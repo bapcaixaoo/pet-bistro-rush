@@ -1,0 +1,25 @@
+{
+  "name": "pet-bistro-rush",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build": "npm run build -w shared && npm run build -w server && npm run build -w client",
+    "start": "node --max-old-space-size=384 server/dist/index.js",
+    "test": "vitest run",
+    "sync-assets": "node scripts/sync-assets.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
